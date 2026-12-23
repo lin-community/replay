@@ -1,0 +1,165 @@
+//! Deterministic frame-by-frame input recorder emitting `"LREP"` binary streams.
+
+import input
+
+/// Records deterministic simulation frames (`dtMs`, `InputEvent` list, and optional state hash).
+pub struct ReplayRecorder {
+	seed: U64
+	frames: List[ReplayFrame]
+	pendingEvents: List[input.InputEvent]
+	totalEvents: I64
+	limits: ReplayLimits
+}
+
+def ReplayRecorder {
+	/// Creates a new recorder with `seed` and `ReplayLimits.Default()`.
+	pub fun New(seed: U64) -> ^ReplayRecorder {
+		box ReplayRecorder{
+			seed: seed
+			frames: []
+			pendingEvents: []
+			totalEvents: 0
+			limits: ReplayLimits.Default()
+		}
+	}
+
+	/// Creates a new recorder with `seed` and validated custom safety limits.
+	pub fun NewWithLimits(seed: U64, limits: ReplayLimits) -> ^ReplayRecorder ! ReplayError {
+		_ = try ValidateLimits(limits)
+		.Ok(box ReplayRecorder{
+			seed: seed
+			frames: []
+			pendingEvents: []
+			totalEvents: 0
+			limits: limits
+		})
+	}
+
+	/// Returns the deterministic PRNG seed stored in the replay header.
+	pub fun Seed(self) -> U64 {
+		self.seed
+	}
+
+	/// Returns the number of committed frames recorded so far.
+	pub fun FrameCount(self) -> I64 {
+		self.frames.Len()
+	}
+
+	/// Returns the total number of events across committed and pending frames.
+	pub fun TotalEvents(self) -> I64 {
+		self.totalEvents + self.pendingEvents.Len()
+	}
+
+	/// Appends a single input event to the current uncommitted frame buffer.
+	pub fun RecordEvent(var self, ev: input.InputEvent) -> Unit ! ReplayError {
+		_ = try ValidateAndSizeEvent(ev)
+		if self.pendingEvents.Len() >= self.limits.maxEventsPerFrame {
+			return .Err(ReplayError.New(.LimitExceeded, "pending event count exceeds maxEventsPerFrame"))
+		}
+		if self.TotalEvents() >= self.limits.maxTotalEvents {
+			return .Err(ReplayError.New(.LimitExceeded, "total event count exceeds maxTotalEvents"))
+		}
+		self.pendingEvents.Push(ev)
+		.Ok(.())
+	}
+
+	fun CommitPending(var self, dtMs: F64, stateHash: ?U64) -> Unit ! ReplayError {
+		let dt = try ValidateDtMs(dtMs)
+		if self.frames.Len() >= self.limits.maxFrames {
+			return .Err(ReplayError.New(.LimitExceeded, "frame count exceeds maxFrames"))
+		}
+		let count = self.pendingEvents.Len()
+		let events: List[input.InputEvent] = List[input.InputEvent].WithCapacity(count)
+		var i: I64 = 0
+		for i < count {
+			events.Push(self.pendingEvents[i])
+			i += 1
+		}
+		self.pendingEvents.Clear()
+		self.totalEvents += count
+		self.frames.Push(ReplayFrame{ dtMs: dt; events: events; stateHash: stateHash })
+		.Ok(.())
+	}
+
+	/// Commits all buffered events as a new frame without a state hash.
+	pub fun CommitFrame(var self, dtMs: F64) -> Unit ! ReplayError {
+		self.CommitPending(dtMs, .None)
+	}
+
+	/// Commits all buffered events as a new frame with an integer/fixed-point state hash.
+	pub fun CommitFrameWithHash(var self, dtMs: F64, stateHash: U64) -> Unit ! ReplayError {
+		self.CommitPending(dtMs, .Some(stateHash))
+	}
+
+	fun PushFrame(var self, dtMs: F64, events: Slice[input.InputEvent], stateHash: ?U64) -> Unit ! ReplayError {
+		let dt = try ValidateDtMs(dtMs)
+		if self.frames.Len() >= self.limits.maxFrames {
+			return .Err(ReplayError.New(.LimitExceeded, "frame count exceeds maxFrames"))
+		}
+		let count = events.Len()
+		if count > self.limits.maxEventsPerFrame {
+			return .Err(ReplayError.New(.LimitExceeded, "frame event count exceeds maxEventsPerFrame"))
+		}
+		let baseTotal = self.totalEvents + self.pendingEvents.Len()
+		if self.limits.maxTotalEvents - baseTotal < count {
+			return .Err(ReplayError.New(.LimitExceeded, "total event count exceeds maxTotalEvents"))
+		}
+		var i: I64 = 0
+		for i < count {
+			_ = try ValidateAndSizeEvent(events[i])
+			i += 1
+		}
+		let copied: List[input.InputEvent] = List[input.InputEvent].WithCapacity(count)
+		i = 0
+		for i < count {
+			copied.Push(events[i])
+			i += 1
+		}
+		self.totalEvents += count
+		self.frames.Push(ReplayFrame{ dtMs: dt; events: copied; stateHash: stateHash })
+		.Ok(.())
+	}
+
+	/// Appends a complete frame without a state hash (does not disturb pending buffered events).
+	pub fun RecordFrame(var self, dtMs: F64, events: Slice[input.InputEvent]) -> Unit ! ReplayError {
+		self.PushFrame(dtMs, events, .None)
+	}
+
+	/// Appends a complete frame with an integer/fixed-point state hash.
+	pub fun RecordFrameWithHash(var self, dtMs: F64, events: Slice[input.InputEvent], stateHash: U64) -> Unit ! ReplayError {
+		self.PushFrame(dtMs, events, .Some(stateHash))
+	}
+
+	/// Clears recorded and pending frames while keeping the same seed and limits.
+	pub fun Reset(var self) {
+		self.frames.Clear()
+		self.pendingEvents.Clear()
+		self.totalEvents = 0
+	}
+
+	/// Builds a detached `ReplayData` snapshot containing all committed frames.
+	pub fun Finish(self) -> ReplayData {
+		let n = self.frames.Len()
+		let outFrames: List[ReplayFrame] = List[ReplayFrame].WithCapacity(n)
+		var i: I64 = 0
+		for i < n {
+			let f = self.frames[i]
+			let evCount = f.events.Len()
+			let evs: List[input.InputEvent] = List[input.InputEvent].WithCapacity(evCount)
+			var j: I64 = 0
+			for j < evCount {
+				evs.Push(f.events[j])
+				j += 1
+			}
+			outFrames.Push(ReplayFrame{ dtMs: f.dtMs; events: evs; stateHash: f.stateHash })
+			i += 1
+		}
+		ReplayData{ seed: self.seed; frames: outFrames }
+	}
+
+	/// Encodes all committed frames into deterministic `"LREP"` v1 bytes.
+	pub fun Encode(self) -> List[U8] ! ReplayError {
+		let data = ReplayData{ seed: self.seed; frames: self.frames }
+		data.EncodeWithLimits(self.limits)
+	}
+}

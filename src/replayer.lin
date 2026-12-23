@@ -1,0 +1,119 @@
+//! Deterministic frame-by-frame replay cursor with optional state hash verification.
+
+import input
+
+/// Steps through a decoded `ReplayData` stream and optionally feeds events into `input.InputState`.
+pub struct ReplayPlayer {
+	data: ReplayData
+	cursor: I64
+}
+
+def ReplayPlayer {
+	/// Wraps a `ReplayData` value for sequential replay starting at frame `0`.
+	pub fun New(data: ReplayData) -> ^ReplayPlayer {
+		box ReplayPlayer{ data: data; cursor: 0 }
+	}
+
+	/// Decodes `"LREP"` v1 bytes with `ReplayLimits.Default()` and creates a player.
+	pub fun FromBytes(bytes: Slice[U8]) -> ^ReplayPlayer ! ReplayError {
+		let data = try ReplayData.Decode(bytes)
+		.Ok(box ReplayPlayer{ data: data; cursor: 0 })
+	}
+
+	/// Decodes `"LREP"` v1 bytes enforcing `limits` and creates a player.
+	pub fun FromBytesWithLimits(bytes: Slice[U8], limits: ReplayLimits) -> ^ReplayPlayer ! ReplayError {
+		let data = try ReplayData.DecodeWithLimits(bytes, limits)
+		.Ok(box ReplayPlayer{ data: data; cursor: 0 })
+	}
+
+	/// Returns the deterministic PRNG seed stored in the replay header.
+	pub fun Seed(self) -> U64 {
+		self.data.seed
+	}
+
+	/// Returns the total number of frames in the replay.
+	pub fun FrameCount(self) -> I64 {
+		self.data.frames.Len()
+	}
+
+	/// Returns the zero-based index of the next frame to be consumed.
+	pub fun Cursor(self) -> I64 {
+		self.cursor
+	}
+
+	/// Returns the number of unconsumed frames remaining.
+	pub fun Remaining(self) -> I64 {
+		let rem = self.data.frames.Len() - self.cursor
+		if rem > 0 {
+			rem
+		} else {
+			0
+		}
+	}
+
+	/// Returns `true` when all frames have been consumed.
+	pub fun IsDone(self) -> Bool {
+		self.cursor >= self.data.frames.Len()
+	}
+
+	/// Rewinds the replay cursor back to frame `0`.
+	pub fun Reset(var self) {
+		self.cursor = 0
+	}
+
+	/// Returns the current frame without advancing the cursor, or `.None` at EOF.
+	pub fun PeekFrame(self) -> ?ReplayFrame {
+		if self.cursor >= self.data.frames.Len() { return .None }
+		.Some(self.data.frames[self.cursor])
+	}
+
+	/// Consumes and returns the next frame, advancing the cursor, or `.None` at EOF.
+	pub fun NextFrame(var self) -> ?ReplayFrame {
+		if self.cursor >= self.data.frames.Len() { return .None }
+		let f = self.data.frames[self.cursor]
+		self.cursor += 1
+		.Some(f)
+	}
+
+	/// Consumes the next frame and feeds all of its events into `state` in recorded order.
+	/// Caller inspects frame edges (`Pressed`, `Released`, `Wheel`) and calls `state.EndFrame()`.
+	pub fun StepAndFeed(var self, state: ^input.InputState) -> ?ReplayFrame {
+		match self.NextFrame() {
+			.Some(frame) => {
+				let n = frame.events.Len()
+				var i: I64 = 0
+				for i < n {
+					state.Feed(frame.events[i])
+					i += 1
+				}
+				.Some(frame)
+			}
+			.None => .None
+		}
+	}
+
+	/// Verifies `actualHash` against the recorded state hash of `frameIndex`.
+	/// Returns `.Ok(.())` when the frame has no recorded hash or when hashes match.
+	pub fun VerifyStateHash(self, frameIndex: I64, actualHash: U64) -> Unit ! ReplayError {
+		if frameIndex < 0 || frameIndex >= self.data.frames.Len() {
+			return .Err(ReplayError.New(.InvalidData, "frameIndex out of range: " + frameIndex.ToString()))
+		}
+		match self.data.frames[frameIndex].stateHash {
+			.Some(expected) => {
+				if expected != actualHash {
+					return .Err(ReplayError.New(.StateHashMismatch, "frame " + frameIndex.ToString() + " expected hash " + expected.ToString() + ", got " + actualHash.ToString()))
+				}
+				.Ok(.())
+			}
+			.None => .Ok(.())
+		}
+	}
+
+	/// Verifies `actualHash` against the most recently consumed frame (`cursor - 1`).
+	pub fun VerifyLastFrameHash(self, actualHash: U64) -> Unit ! ReplayError {
+		if self.cursor <= 0 {
+			return .Err(ReplayError.New(.InvalidData, "no frame has been consumed yet"))
+		}
+		self.VerifyStateHash(self.cursor - 1, actualHash)
+	}
+}

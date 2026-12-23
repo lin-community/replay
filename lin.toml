@@ -1,0 +1,11 @@
+[package]
+name = "replay"
+version = "0.1.0"
+entry = "src"
+lin = ">=0.20.0"
+description = "Pure-Lin deterministic LREP binary frame-input recorder and replayer with CRC32 integrity, optional integer/fixed-point state hashes, and strict pre-allocation limits."
+description_zh = "纯 Lin 确定性 LREP 帧输入二进制录制与回放库，支持 CRC32 校验、可选整数/定点数状态哈希以及严格的预分配上限防护。"
+license = "Apache-2.0"
+
+[dependencies]
+"lin-community/input" = ">=0.1.0"

@@ -1,0 +1,86 @@
+@file:When(BuildTarget.IS_TEST)
+
+import input
+import std.testing
+
+fun BuildBenchReplayData(frameCount: I64) -> ReplayData {
+	let rec = ReplayRecorder.New(0xBADC0FFEE1234567u64)
+	var f: I64 = 0
+	for f < frameCount {
+		let evs: List[input.InputEvent] = [if f % 2 == 0 { .KeyDown(input.KEY_SPACE) } else { .KeyUp(input.KEY_SPACE) }, .MouseMove((f % 1920) as F64, (f % 1080) as F64), .MouseWheel(0.0, 1.0), .PadAxis(0, input.PAD_AXIS_LEFT_X, ((f % 200) as F64 - 100.0) / 100.0)]
+		_ = rec.RecordFrameWithHash(16.666666666666668, evs.AsSlice(), f as U64 * 2654435761u64)
+		f += 1
+	}
+	rec.Finish()
+}
+
+fun BuildBenchInputMap() -> ^input.InputMap {
+	let m = input.InputMap.New()
+	_ = m.BindKey("left", input.KEY_A)
+	_ = m.BindKey("right", input.KEY_D)
+	_ = m.BindKey("jump", input.KEY_SPACE)
+	_ = m.BindPadButton("fire", 0, input.PAD_BUTTON_SOUTH)
+	m
+}
+
+@Bench
+fun BenchEncode1000Frames(b: ^testing.Bench) {
+	let data = BuildBenchReplayData(1000)
+	b.Iter(() => {
+		match data.Encode() {
+			.Ok(bytes) => b.Keep(bytes.Len())
+			.Err(_) => b.Keep(0)
+		}
+	})
+}
+
+@Bench
+fun BenchDecode1000Frames(b: ^testing.Bench) {
+	let data = BuildBenchReplayData(1000)
+	let bytes = match data.Encode() {
+		.Ok(buf) => buf
+		.Err(_) => List[U8].New()
+	}
+	b.Iter(() => {
+		match ReplayData.Decode(bytes.AsSlice()) {
+			.Ok(decoded) => b.Keep(decoded.FrameCount())
+			.Err(_) => b.Keep(0)
+		}
+	})
+}
+
+@Bench
+fun BenchReplayStep1000Frames(b: ^testing.Bench) {
+	let data = BuildBenchReplayData(1000)
+	let player = ReplayPlayer.New(data)
+	let m = BuildBenchInputMap()
+	b.Iter(() => {
+		player.Reset()
+		let st = input.InputState.New(m)
+		var count: I64 = 0
+		for !player.IsDone() {
+			_ = player.StepAndFeed(st)
+			if st.Pressed("jump") {
+				count += 1
+			}
+			st.EndFrame()
+		}
+		b.Keep(count)
+	})
+}
+
+@Bench
+fun BenchStateHasher10k(b: ^testing.Bench) {
+	const N: I64 = 10_000
+	b.Iter(() => {
+		var h = StateHasher.New()
+		var i: I64 = 0
+		for i < N {
+			h.WriteI64(i)
+			h.WriteFixed(i * 1024 + 17)
+			h.WriteBool(i % 2 == 0)
+			i += 1
+		}
+		b.Keep(h.Finish())
+	})
+}

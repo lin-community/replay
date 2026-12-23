@@ -1,0 +1,62 @@
+//! Structured error kinds and diagnostics for LREP replay encoding, decoding, and verification.
+
+/// Classification of replay recording, decoding, limit, and verification failures.
+pub enum ReplayErrorKind {
+	/// The input buffer does not start with the 4-byte `"LREP"` magic header.
+	BadMagic
+	/// The format version in the header is not supported by this decoder.
+	BadVersion
+	/// The trailing IEEE 802.3 CRC-32 checksum does not match the payload bytes.
+	BadCrc
+	/// The buffer ended before a complete header, frame, event, or CRC trailer was read.
+	Truncated
+	/// Extra unconsumed bytes remain between the last frame and the trailing CRC-32.
+	TrailingData
+	/// A frame flag, event tag, or encoded IEEE-754 floating-point field is invalid or non-finite.
+	Corrupt
+	/// Caller-supplied data is invalid (for example negative/non-finite `dtMs`, non-finite event float, or bad index).
+	InvalidData
+	/// A configured byte, frame, event-per-frame, or total-event limit was exceeded.
+	LimitExceeded
+	/// A frame's computed state hash did not match the recorded state hash.
+	StateHashMismatch
+	/// Replay cursor has no remaining frames to consume.
+	EndOfReplay
+}
+
+def ReplayErrorKind {
+	/// Returns the canonical machine-friendly name of this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.BadMagic => "BadMagic"
+			.BadVersion => "BadVersion"
+			.BadCrc => "BadCrc"
+			.Truncated => "Truncated"
+			.TrailingData => "TrailingData"
+			.Corrupt => "Corrupt"
+			.InvalidData => "InvalidData"
+			.LimitExceeded => "LimitExceeded"
+			.StateHashMismatch => "StateHashMismatch"
+			.EndOfReplay => "EndOfReplay"
+		}
+	}
+}
+
+/// Structured error returned by fallible replay operations.
+pub struct ReplayError {
+	pub kind: ReplayErrorKind
+	pub message: String
+}
+
+def ReplayError {
+	/// Creates a structured replay error with the given kind and message.
+	pub fun New(kind: ReplayErrorKind, message: String) -> ReplayError {
+		ReplayError{ kind: kind; message: message }
+	}
+
+	/// Formats the error as `"replay: <Kind>: <message>"`.
+	pub fun ToString(self) -> String {
+		if self.message.Len() == 0 { return "replay: " + self.kind.ToString() }
+		"replay: " + self.kind.ToString() + ": " + self.message
+	}
+}

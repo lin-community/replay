@@ -1,0 +1,324 @@
+//! Core replay data structures, LREP encode/decode entry points, and integer state hasher.
+
+import input
+import std.hash
+
+const FNV1A_OFFSET_BASIS: U64 = 14695981039346656037u64
+const FNV1A_PRIME: U64 = 1099511628211u64
+
+/// Deterministic FNV-1a 64-bit hasher for integer and fixed-point simulation state.
+/// Prefer integer/fixed-point fields over floating-point values to avoid cross-platform libm rounding drift.
+pub struct StateHasher {
+	state: U64
+}
+
+def StateHasher {
+	/// Creates a new `StateHasher` seeded with the FNV-1a 64-bit offset basis.
+	@NoGC
+	pub fun New() -> StateHasher {
+		StateHasher{ state: FNV1A_OFFSET_BASIS }
+	}
+
+	/// Resets the hasher back to its initial offset basis.
+	@NoGC
+	pub fun Reset(var self) {
+		self.state = FNV1A_OFFSET_BASIS
+	}
+
+	/// Absorbs a single byte into the hash state.
+	@NoGC
+	pub fun WriteU8(var self, v: U8) {
+		self.state = (self.state ^ v as U64) * FNV1A_PRIME
+	}
+
+	/// Absorbs a boolean value (`0` or `1`) into the hash state.
+	@NoGC
+	pub fun WriteBool(var self, v: Bool) {
+		self.WriteU8(if v { 1u8 } else { 0u8 })
+	}
+
+	/// Absorbs a 32-bit unsigned integer in little-endian byte order.
+	@NoGC
+	pub fun WriteU32(var self, v: U32) {
+		self.WriteU8((v & 0xFFu32) as U8)
+		self.WriteU8((v >> 8u32 & 0xFFu32) as U8)
+		self.WriteU8((v >> 16u32 & 0xFFu32) as U8)
+		self.WriteU8((v >> 24u32 & 0xFFu32) as U8)
+	}
+
+	/// Absorbs a 32-bit signed integer in little-endian two's-complement order.
+	@NoGC
+	pub fun WriteI32(var self, v: I32) {
+		self.WriteU32(v as I64 as U32)
+	}
+
+	/// Absorbs a 64-bit unsigned integer in little-endian byte order.
+	@NoGC
+	pub fun WriteU64(var self, v: U64) {
+		self.WriteU32((v & 0xFFFFFFFFu64) as U32)
+		self.WriteU32((v >> 32u64) as U32)
+	}
+
+	/// Absorbs a 64-bit signed integer in little-endian two's-complement order.
+	@NoGC
+	pub fun WriteI64(var self, v: I64) {
+		self.WriteU64(v as U64)
+	}
+
+	/// Absorbs a fixed-point integer quantity in little-endian order.
+	@NoGC
+	pub fun WriteFixed(var self, scaledValue: I64) {
+		self.WriteI64(scaledValue)
+	}
+
+	/// Returns the finalized 64-bit FNV-1a digest.
+	@NoGC
+	pub fun Finish(self) -> U64 {
+		self.state
+	}
+}
+
+/// A single recorded simulation frame containing delta time, input events, and optional state hash.
+pub struct ReplayFrame {
+	pub dtMs: F64
+	pub events: List[input.InputEvent]
+	pub stateHash: ?U64
+}
+
+def ReplayFrame {
+	/// Constructs a `ReplayFrame` without an expected state hash.
+	pub fun New(dtMs: F64, events: List[input.InputEvent]) -> ReplayFrame {
+		ReplayFrame{ dtMs: dtMs; events: events; stateHash: .None }
+	}
+
+	/// Constructs a `ReplayFrame` with an integer/fixed-point state verification hash.
+	pub fun WithHash(dtMs: F64, events: List[input.InputEvent], stateHash: U64) -> ReplayFrame {
+		ReplayFrame{ dtMs: dtMs; events: events; stateHash: .Some(stateHash) }
+	}
+}
+
+/// Validates a frame's `dtMs` and returns its canonical non-negative representation (`-0.0` -> `+0.0`).
+pub fun ValidateDtMs(dtMs: F64) -> F64 ! ReplayError {
+	if !IsFiniteF64(dtMs) {
+		return .Err(ReplayError.New(.InvalidData, "frame dtMs must be finite"))
+	}
+	if dtMs < 0.0 {
+		return .Err(ReplayError.New(.InvalidData, "frame dtMs must be non-negative"))
+	}
+	if dtMs == 0.0 { return .Ok(0.0) }
+	.Ok(dtMs)
+}
+
+/// Complete decoded or recorded LREP replay stream.
+pub struct ReplayData {
+	pub seed: U64
+	pub frames: List[ReplayFrame]
+}
+
+def ReplayData {
+	/// Creates an empty `ReplayData` initialized with `seed`.
+	pub fun New(seed: U64) -> ReplayData {
+		ReplayData{ seed: seed; frames: [] }
+	}
+
+	/// Returns the number of frames in this replay.
+	pub fun FrameCount(self) -> I64 {
+		self.frames.Len()
+	}
+
+	/// Returns the total number of input events across all frames.
+	pub fun TotalEvents(self) -> I64 {
+		var total: I64 = 0
+		var i: I64 = 0
+		let n = self.frames.Len()
+		for i < n {
+			total += self.frames[i].events.Len()
+			i += 1
+		}
+		total
+	}
+
+	/// Encodes this replay into deterministic `"LREP"` v1 bytes using `ReplayLimits.Default()`.
+	pub fun Encode(self) -> List[U8] ! ReplayError {
+		self.EncodeWithLimits(ReplayLimits.Default())
+	}
+
+	/// Encodes this replay into deterministic `"LREP"` v1 bytes enforcing `limits`.
+	pub fun EncodeWithLimits(self, limits: ReplayLimits) -> List[U8] ! ReplayError {
+		_ = try ValidateLimits(limits)
+		let frameCount = self.frames.Len()
+		if frameCount > limits.maxFrames {
+			return .Err(ReplayError.New(.LimitExceeded, "frame count exceeds maxFrames"))
+		}
+
+		var totalBytes: I64 = HEADER_LEN + TRAILER_LEN
+		if totalBytes > limits.maxBytes {
+			return .Err(ReplayError.New(.LimitExceeded, "encoded replay exceeds maxBytes"))
+		}
+
+		var totalEvents: I64 = 0
+		var fi: I64 = 0
+		for fi < frameCount {
+			let f = self.frames[fi]
+			_ = try ValidateDtMs(f.dtMs)
+			let evCount = f.events.Len()
+			if evCount > limits.maxEventsPerFrame {
+				return .Err(ReplayError.New(.LimitExceeded, "frame event count exceeds maxEventsPerFrame"))
+			}
+			if limits.maxTotalEvents - totalEvents < evCount {
+				return .Err(ReplayError.New(.LimitExceeded, "total event count exceeds maxTotalEvents"))
+			}
+			totalEvents += evCount
+
+			var frameBytes: I64 = MIN_FRAME_BYTES
+			match f.stateHash {
+				.Some(_) => {
+					frameBytes += 8
+				}
+				.None => {}
+			}
+			if limits.maxBytes - totalBytes < frameBytes {
+				return .Err(ReplayError.New(.LimitExceeded, "encoded replay exceeds maxBytes"))
+			}
+			totalBytes += frameBytes
+
+			var ei: I64 = 0
+			for ei < evCount {
+				let evBytes = try ValidateAndSizeEvent(f.events[ei])
+				if limits.maxBytes - totalBytes < evBytes {
+					return .Err(ReplayError.New(.LimitExceeded, "encoded replay exceeds maxBytes"))
+				}
+				totalBytes += evBytes
+				ei += 1
+			}
+			fi += 1
+		}
+
+		var out: List[U8] = List[U8].WithCapacity(totalBytes)
+		out.Push(REPLAY_MAGIC_0)
+		out.Push(REPLAY_MAGIC_1)
+		out.Push(REPLAY_MAGIC_2)
+		out.Push(REPLAY_MAGIC_3)
+		PutU16LE(out, REPLAY_VERSION)
+		PutU64LE(out, self.seed)
+		PutU32LE(out, frameCount as U32)
+
+		fi = 0
+		for fi < frameCount {
+			let f = self.frames[fi]
+			let dt = if f.dtMs == 0.0 { 0.0 } else { f.dtMs }
+			PutF64LE(out, dt)
+			match f.stateHash {
+				.Some(h) => {
+					out.Push(FLAG_HAS_STATE_HASH)
+					PutU64LE(out, h)
+				}
+				.None => {
+					out.Push(0u8)
+				}
+			}
+			let evCount = f.events.Len()
+			PutU32LE(out, evCount as U32)
+			var ei: I64 = 0
+			for ei < evCount {
+				WriteEvent(out, f.events[ei])
+				ei += 1
+			}
+			fi += 1
+		}
+
+		let crc = hash.Crc32(out.AsSlice())
+		PutU32LE(out, crc)
+		.Ok(out)
+	}
+
+	/// Decodes and verifies an `"LREP"` v1 byte slice using `ReplayLimits.Default()`.
+	pub fun Decode(data: Slice[U8]) -> ReplayData ! ReplayError {
+		ReplayData.DecodeWithLimits(data, ReplayLimits.Default())
+	}
+
+	/// Decodes and verifies an `"LREP"` v1 byte slice with strict pre-allocation limits.
+	pub fun DecodeWithLimits(data: Slice[U8], limits: ReplayLimits) -> ReplayData ! ReplayError {
+		_ = try ValidateLimits(limits)
+		let n = data.Len()
+		if n > limits.maxBytes {
+			return .Err(ReplayError.New(.LimitExceeded, "replay size exceeds maxBytes"))
+		}
+		if n < HEADER_LEN + TRAILER_LEN {
+			return .Err(ReplayError.New(.Truncated, "replay buffer shorter than LREP header + CRC trailer"))
+		}
+		if data[0] != REPLAY_MAGIC_0 || data[1] != REPLAY_MAGIC_1 || data[2] != REPLAY_MAGIC_2 || data[3] != REPLAY_MAGIC_3 {
+			return .Err(ReplayError.New(.BadMagic, "invalid magic header (expected LREP)"))
+		}
+
+		let payloadEnd = n - TRAILER_LEN
+		var r = BufReader.New(data, 4, payloadEnd)
+		let version = try r.ReadU16LE()
+		if version != REPLAY_VERSION {
+			return .Err(ReplayError.New(.BadVersion, "unsupported LREP version: " + version.ToString()))
+		}
+
+		let storedCrc = ReadU32LEAt(data, payloadEnd)
+		let computedCrc = hash.Crc32(data[0..payloadEnd])
+		if storedCrc != computedCrc {
+			return .Err(ReplayError.New(.BadCrc, "CRC32 checksum mismatch"))
+		}
+
+		let seed = try r.ReadU64LE()
+		let frameCount = try r.ReadU32LE() as I64
+		if frameCount > limits.maxFrames {
+			return .Err(ReplayError.New(.LimitExceeded, "frameCount exceeds maxFrames"))
+		}
+		// Guard pre-allocation against forged frame counts even with a valid CRC.
+		if frameCount > r.Remaining() / MIN_FRAME_BYTES {
+			return .Err(ReplayError.New(.Truncated, "frameCount exceeds remaining payload bytes"))
+		}
+
+		let frames: List[ReplayFrame] = List[ReplayFrame].WithCapacity(frameCount)
+		var totalEvents: I64 = 0
+		var fi: I64 = 0
+		for fi < frameCount {
+			let dtRaw = try r.ReadF64LE()
+			if dtRaw < 0.0 {
+				return .Err(ReplayError.New(.Corrupt, "frame dtMs must be non-negative"))
+			}
+			let dt = if dtRaw == 0.0 { 0.0 } else { dtRaw }
+			let flags = try r.ReadU8()
+			if flags & ~FLAG_HAS_STATE_HASH != 0u8 {
+				return .Err(ReplayError.New(.Corrupt, "unknown frame flag bits: " + flags.ToString()))
+			}
+			var stateHash: ?U64 = .None
+			if flags & FLAG_HAS_STATE_HASH != 0u8 {
+				let h = try r.ReadU64LE()
+				stateHash = .Some(h)
+			}
+			let evCount = try r.ReadU32LE() as I64
+			if evCount > limits.maxEventsPerFrame {
+				return .Err(ReplayError.New(.LimitExceeded, "eventCount exceeds maxEventsPerFrame"))
+			}
+			if limits.maxTotalEvents - totalEvents < evCount {
+				return .Err(ReplayError.New(.LimitExceeded, "total event count exceeds maxTotalEvents"))
+			}
+			// Guard pre-allocation against forged event counts even with a valid CRC.
+			if evCount > r.Remaining() / MIN_EVENT_BYTES {
+				return .Err(ReplayError.New(.Truncated, "eventCount exceeds remaining payload bytes"))
+			}
+			let events: List[input.InputEvent] = List[input.InputEvent].WithCapacity(evCount)
+			var ei: I64 = 0
+			for ei < evCount {
+				let ev = try r.ReadEvent()
+				events.Push(ev)
+				ei += 1
+			}
+			totalEvents += evCount
+			frames.Push(ReplayFrame{ dtMs: dt; events: events; stateHash: stateHash })
+			fi += 1
+		}
+
+		if r.Remaining() != 0 {
+			return .Err(ReplayError.New(.TrailingData, "unexpected trailing bytes before CRC32 trailer"))
+		}
+
+		.Ok(ReplayData{ seed: seed; frames: frames })
+	}
+}

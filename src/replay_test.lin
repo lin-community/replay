@@ -1,0 +1,768 @@
+@file:When(BuildTarget.IS_TEST)
+
+import input
+import std.hash
+import std.testing
+
+fun PatchCrc32(buf: List[U8]) {
+	let n = buf.Len()
+	let payloadEnd = n - TRAILER_LEN
+	let crc = hash.Crc32(buf.AsSlice()[0..payloadEnd])
+	buf[payloadEnd] = (crc & 0xFFu32) as U8
+	buf[payloadEnd + 1] = (crc >> 8u32 & 0xFFu32) as U8
+	buf[payloadEnd + 2] = (crc >> 16u32 & 0xFFu32) as U8
+	buf[payloadEnd + 3] = (crc >> 24u32 & 0xFFu32) as U8
+}
+
+fun WriteU32LEAt(buf: List[U8], off: I64, v: U32) {
+	buf[off] = (v & 0xFFu32) as U8
+	buf[off + 1] = (v >> 8u32 & 0xFFu32) as U8
+	buf[off + 2] = (v >> 16u32 & 0xFFu32) as U8
+	buf[off + 3] = (v >> 24u32 & 0xFFu32) as U8
+}
+
+fun WriteU64LEAt(buf: List[U8], off: I64, v: U64) {
+	WriteU32LEAt(buf, off, (v & 0xFFFFFFFFu64) as U32)
+	WriteU32LEAt(buf, off + 4, (v >> 32u64) as U32)
+}
+
+fun ExpectErrKind(t: ^testing.Test, got: ReplayErrorKind, want: ReplayErrorKind, msg: String) {
+	t.Equal(got.ToString(), want.ToString(), msg)
+}
+
+fun ExpectEncodeErr(t: ^testing.Test, data: ReplayData, limits: ReplayLimits, want: ReplayErrorKind, msg: String) {
+	match data.EncodeWithLimits(limits) {
+		.Ok(_) => t.Fail(msg + ": expected error " + want.ToString() + ", got Ok")
+		.Err(e) => ExpectErrKind(t, e.kind, want, msg)
+	}
+}
+
+fun ExpectDecodeErr(t: ^testing.Test, bytes: Slice[U8], limits: ReplayLimits, want: ReplayErrorKind, msg: String) {
+	match ReplayData.DecodeWithLimits(bytes, limits) {
+		.Ok(_) => t.Fail(msg + ": expected error " + want.ToString() + ", got Ok")
+		.Err(e) => ExpectErrKind(t, e.kind, want, msg)
+	}
+}
+
+fun AssertEventEqual(t: ^testing.Test, got: input.InputEvent, want: input.InputEvent, idx: I64) {
+	let label = "event[" + idx.ToString() + "]"
+	match got {
+		.KeyDown(gk) => match want {
+			.KeyDown(wk) => t.Equal(gk, wk, label + " KeyDown")
+			_ => t.Fail(label + " variant mismatch (got KeyDown)")
+		}
+		.KeyUp(gk) => match want {
+			.KeyUp(wk) => t.Equal(gk, wk, label + " KeyUp")
+			_ => t.Fail(label + " variant mismatch (got KeyUp)")
+		}
+		.MouseMove(gx, gy) => match want {
+			.MouseMove(wx, wy) => {
+				t.Equal(F64ToBits(gx), F64ToBits(wx), label + " MouseMove.x")
+				t.Equal(F64ToBits(gy), F64ToBits(wy), label + " MouseMove.y")
+			}
+			_ => t.Fail(label + " variant mismatch (got MouseMove)")
+		}
+		.MouseDown(gb) => match want {
+			.MouseDown(wb) => t.Equal(gb, wb, label + " MouseDown")
+			_ => t.Fail(label + " variant mismatch (got MouseDown)")
+		}
+		.MouseUp(gb) => match want {
+			.MouseUp(wb) => t.Equal(gb, wb, label + " MouseUp")
+			_ => t.Fail(label + " variant mismatch (got MouseUp)")
+		}
+		.MouseWheel(gx, gy) => match want {
+			.MouseWheel(wx, wy) => {
+				t.Equal(F64ToBits(gx), F64ToBits(wx), label + " MouseWheel.dx")
+				t.Equal(F64ToBits(gy), F64ToBits(wy), label + " MouseWheel.dy")
+			}
+			_ => t.Fail(label + " variant mismatch (got MouseWheel)")
+		}
+		.TouchStart(gid, gx, gy) => match want {
+			.TouchStart(wid, wx, wy) => {
+				t.Equal(gid, wid, label + " TouchStart.id")
+				t.Equal(F64ToBits(gx), F64ToBits(wx), label + " TouchStart.x")
+				t.Equal(F64ToBits(gy), F64ToBits(wy), label + " TouchStart.y")
+			}
+			_ => t.Fail(label + " variant mismatch (got TouchStart)")
+		}
+		.TouchMove(gid, gx, gy) => match want {
+			.TouchMove(wid, wx, wy) => {
+				t.Equal(gid, wid, label + " TouchMove.id")
+				t.Equal(F64ToBits(gx), F64ToBits(wx), label + " TouchMove.x")
+				t.Equal(F64ToBits(gy), F64ToBits(wy), label + " TouchMove.y")
+			}
+			_ => t.Fail(label + " variant mismatch (got TouchMove)")
+		}
+		.TouchEnd(gid) => match want {
+			.TouchEnd(wid) => t.Equal(gid, wid, label + " TouchEnd.id")
+			_ => t.Fail(label + " variant mismatch (got TouchEnd)")
+		}
+		.PadButtonDown(gp, gb) => match want {
+			.PadButtonDown(wp, wb) => {
+				t.Equal(gp, wp, label + " PadButtonDown.pad")
+				t.Equal(gb, wb, label + " PadButtonDown.button")
+			}
+			_ => t.Fail(label + " variant mismatch (got PadButtonDown)")
+		}
+		.PadButtonUp(gp, gb) => match want {
+			.PadButtonUp(wp, wb) => {
+				t.Equal(gp, wp, label + " PadButtonUp.pad")
+				t.Equal(gb, wb, label + " PadButtonUp.button")
+			}
+			_ => t.Fail(label + " variant mismatch (got PadButtonUp)")
+		}
+		.PadAxis(gp, ga, gv) => match want {
+			.PadAxis(wp, wa, wv) => {
+				t.Equal(gp, wp, label + " PadAxis.pad")
+				t.Equal(ga, wa, label + " PadAxis.axis")
+				t.Equal(F64ToBits(gv), F64ToBits(wv), label + " PadAxis.value")
+			}
+			_ => t.Fail(label + " variant mismatch (got PadAxis)")
+		}
+	}
+}
+
+fun AssertBytesEqual(t: ^testing.Test, a: Slice[U8], b: Slice[U8], msg: String) {
+	t.Equal(a.Len(), b.Len(), msg + " length")
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] {
+			t.Fail(msg + " mismatch at byte " + i.ToString())
+			return
+		}
+		i += 1
+	}
+}
+
+fun MakeTestMap(t: ^testing.Test) -> ^input.InputMap {
+	let m = input.InputMap.New()
+	match m.BindKey("left", input.KEY_A) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match m.BindKey("right", input.KEY_D) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match m.BindKey("jump", input.KEY_SPACE) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match m.BindPadButton("fire", 0, input.PAD_BUTTON_SOUTH) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	m
+}
+
+fun HashInputSnapshot(s: ^input.InputState, frameIdx: I64) -> U64 {
+	var h = StateHasher.New()
+	h.WriteI64(frameIdx)
+	h.WriteBool(s.Down("left"))
+	h.WriteBool(s.Pressed("left"))
+	h.WriteBool(s.Released("left"))
+	h.WriteBool(s.Down("right"))
+	h.WriteBool(s.Down("jump"))
+	h.WriteBool(s.Pressed("jump"))
+	h.WriteBool(s.Released("jump"))
+	h.WriteBool(s.Down("fire"))
+	h.WriteBool(s.MouseDown(input.MOUSE_LEFT))
+	h.WriteFixed((s.MousePos().x * 1000.0) as I64)
+	h.WriteFixed((s.MousePos().y * 1000.0) as I64)
+	h.WriteFixed((s.Wheel().y * 1000.0) as I64)
+	h.WriteI64(s.TouchCount())
+	h.WriteFixed((s.PadAxis(0, input.PAD_AXIS_LEFT_X) * 1000000.0) as I64)
+	h.Finish()
+}
+
+fun MakeNanF64() -> F64 {
+	let z = 0.0
+	z / z
+}
+
+fun MakePosInfF64() -> F64 {
+	let z = 0.0
+	1.0 / z
+}
+
+fun MakeNegInfF64() -> F64 {
+	let z = 0.0
+	-1.0 / z
+}
+
+fun MakeAll12Events() -> List[input.InputEvent] {
+	let events: List[input.InputEvent] = [.KeyDown(input.KEY_SPACE), .KeyUp(-42), .MouseMove(123.75, -0.0), .MouseDown(input.MOUSE_LEFT), .MouseUp(input.MOUSE_RIGHT), .MouseWheel(-1.5, 2.25), .TouchStart(9007199254740993, 640.125, 360.875), .TouchMove(9007199254740993, 641.5, 359.25), .TouchEnd(9007199254740993), .PadButtonDown(0, input.PAD_BUTTON_SOUTH), .PadButtonUp(3, input.PAD_BUTTON_DPAD_UP), .PadAxis(1, input.PAD_AXIS_LEFT_X, 0.73125)]
+	events
+}
+
+fun CloneBytes(s: Slice[U8]) -> List[U8] {
+	let out: List[U8] = List[U8].WithCapacity(s.Len())
+	var i: I64 = 0
+	for i < s.Len() {
+		out.Push(s[i])
+		i += 1
+	}
+	out
+}
+
+@Test
+fun TestF64BitsExactPatternsAndRoundTrip(t: ^testing.Test) {
+	let patterns: List[U64] = [0x0000000000000000u64, 0x8000000000000000u64, 0x3FF0000000000000u64, 0xBFF0000000000000u64, 0x3FE0000000000000u64, 0x4030AAAAAAAAAAABu64, 0x0000000000000001u64, 0x8000000000000001u64, 0x000FFFFFFFFFFFFFu64, 0x0010000000000000u64, 0x7FEFFFFFFFFFFFFFu64, 0xFFEFFFFFFFFFFFFFu64]
+	// +0.0
+	// -0.0
+	// 1.0
+	// -1.0
+	// 0.5
+	// finite normal pattern
+	// smallest positive subnormal
+	// smallest negative subnormal
+	// largest subnormal
+	// smallest positive normal
+	// DBL_MAX
+	// -DBL_MAX
+	var i: I64 = 0
+	for i < patterns.Len() {
+		let want = patterns[i]
+		let f = match BitsToF64(want) {
+			.Ok(v) => v
+			.Err(e) => {
+				t.Fail("BitsToF64 failed for pattern " + i.ToString() + ": " + e.ToString())
+				return
+			}
+		}
+		let got = F64ToBits(f)
+		t.Equal(got, want, "round-trip bit pattern " + i.ToString())
+		i += 1
+	}
+	// Reject NaN and +/-Inf bit patterns.
+	let badBits: List[U64] = [0x7FF0000000000000u64, 0xFFF0000000000000u64, 0x7FF8000000000000u64, 0x7FF0000000000001u64]
+	i = 0
+	for i < badBits.Len() {
+		match BitsToF64(badBits[i]) {
+			.Ok(_) => t.Fail("expected Corrupt for non-finite bits " + i.ToString())
+			.Err(e) => ExpectErrKind(t, e.kind, .Corrupt, "non-finite bits")
+		}
+		i += 1
+	}
+}
+
+@Test
+fun TestAll12InputEventVariantsRoundTrip(t: ^testing.Test) {
+	let events = MakeAll12Events()
+	let rec = ReplayRecorder.New(0x123456789ABCDEF0u64)
+	match rec.RecordFrameWithHash(16.666666666666668, events.AsSlice(), 0xCAFEBABEDEADBEEFu64) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match rec.RecordFrame(-0.0, []) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	let encoded = match rec.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(encoded[0], REPLAY_MAGIC_0, "magic L")
+	t.Equal(encoded[1], REPLAY_MAGIC_1, "magic R")
+	t.Equal(encoded[2], REPLAY_MAGIC_2, "magic E")
+	t.Equal(encoded[3], REPLAY_MAGIC_3, "magic P")
+
+	let decoded = match ReplayData.Decode(encoded.AsSlice()) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(decoded.seed, 0x123456789ABCDEF0u64, "seed preserved")
+	t.Equal(decoded.FrameCount(), 2, "frame count")
+	t.Equal(decoded.TotalEvents(), 12, "total events")
+
+	let f0 = decoded.frames[0]
+	t.Equal(F64ToBits(f0.dtMs), F64ToBits(16.666666666666668), "frame0 dtMs exact")
+	match f0.stateHash {
+		.Some(h) => t.Equal(h, 0xCAFEBABEDEADBEEFu64, "frame0 hash")
+		.None => t.Fail("frame0 expected hash")
+	}
+	t.Equal(f0.events.Len(), 12, "frame0 event count")
+	var i: I64 = 0
+	for i < 12 {
+		AssertEventEqual(t, f0.events[i], events[i], i)
+		i += 1
+	}
+
+	let f1 = decoded.frames[1]
+	t.Equal(F64ToBits(f1.dtMs), 0u64, "-0.0 dtMs canonicalized to +0.0")
+	match f1.stateHash {
+		.Some(_) => t.Fail("frame1 should have no hash")
+		.None => {}
+	}
+	t.Equal(f1.events.Len(), 0, "frame1 empty events")
+
+	let reencoded = match decoded.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	AssertBytesEqual(t, encoded.AsSlice(), reencoded.AsSlice(), "re-encode determinism")
+}
+
+@Test
+fun TestEmptyReplayAndRecorderLifecycle(t: ^testing.Test) {
+	let empty = ReplayData.New(99u64)
+	let emptyBytes = match empty.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(emptyBytes.Len(), HEADER_LEN + TRAILER_LEN, "empty replay is 22 bytes")
+	let decoded = match ReplayData.Decode(emptyBytes.AsSlice()) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(decoded.seed, 99u64, "empty seed")
+	t.Equal(decoded.FrameCount(), 0, "empty frames")
+
+	let rec = ReplayRecorder.New(7u64)
+	_ = rec.RecordEvent(.KeyDown(input.KEY_A))
+	_ = rec.RecordEvent(.MouseWheel(0.0, 1.0))
+	match rec.CommitFrame(16.0) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	_ = rec.RecordEvent(.KeyUp(input.KEY_A))
+	match rec.CommitFrameWithHash(16.0, 42u64) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail(e.ToString())
+	}
+	let snap = rec.Finish()
+	rec.Reset()
+	t.Equal(rec.FrameCount(), 0, "recorder reset clears frames")
+	t.Equal(rec.TotalEvents(), 0, "recorder reset clears events")
+	t.Equal(snap.FrameCount(), 2, "snapshot detached from Reset")
+	t.Equal(snap.TotalEvents(), 3, "snapshot total events")
+}
+
+@Test
+fun TestStateHasherMatchesFnv1a64(t: ^testing.Test) {
+	var h = StateHasher.New()
+	h.WriteU8(0x41u8)
+	h.WriteBool(true)
+	h.WriteI32(-1)
+	h.WriteU32(0x12345678u32)
+	h.WriteFixed(123456789)
+	let raw: List[U8] = []
+	raw.Push(0x41u8)
+	raw.Push(1u8)
+	PutI32LE(raw, -1)
+	PutU32LE(raw, 0x12345678u32)
+	PutI64LE(raw, 123456789)
+	t.Equal(h.Finish(), hash.Fnv1a64(raw.AsSlice()), "StateHasher matches std.hash.Fnv1a64")
+
+	let a = h.Finish()
+	h.Reset()
+	h.WriteU8(0x42u8)
+	h.WriteBool(true)
+	h.WriteI32(-1)
+	h.WriteU32(0x12345678u32)
+	h.WriteFixed(123456789)
+	t.Assert(h.Finish() != a, "single-bit change alters hash")
+}
+
+@Test
+fun TestInputStateEndToEndReplayAndHashMismatch(t: ^testing.Test) {
+	let m = MakeTestMap(t)
+	let live = input.InputState.New(m)
+	let rec = ReplayRecorder.New(2026u64)
+
+	let f0: List[input.InputEvent] = [.KeyDown(input.KEY_SPACE), .MouseMove(10.5, 20.25), .MouseWheel(0.0, 2.0)]
+	let f1: List[input.InputEvent] = [.KeyDown(input.KEY_SPACE), .KeyDown(input.KEY_D), .PadAxis(0, input.PAD_AXIS_LEFT_X, 0.5)]
+	let f2: List[input.InputEvent] = [.KeyUp(input.KEY_SPACE), .PadButtonDown(0, input.PAD_BUTTON_SOUTH), .TouchStart(1, 50.0, 60.0)]
+	let f3: List[input.InputEvent] = [.TouchEnd(1), .KeyUp(input.KEY_D), .PadButtonUp(0, input.PAD_BUTTON_SOUTH)]
+	let frames: List[List[input.InputEvent]] = [f0, f1, f2, f3]
+	let hashes: List[U64] = []
+
+	var fi: I64 = 0
+	for fi < frames.Len() {
+		let evs = frames[fi]
+		var ei: I64 = 0
+		for ei < evs.Len() {
+			live.Feed(evs[ei])
+			ei += 1
+		}
+		let sh = HashInputSnapshot(live, fi)
+		hashes.Push(sh)
+		match rec.RecordFrameWithHash(16.0, evs.AsSlice(), sh) {
+			.Ok(_) => {}
+			.Err(e) => t.Fail(e.ToString())
+		}
+		live.EndFrame()
+		fi += 1
+	}
+
+	let bytes = match rec.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let player = match ReplayPlayer.FromBytes(bytes.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match player.VerifyLastFrameHash(0u64) {
+		.Ok(_) => t.Fail("VerifyLastFrameHash before step should fail")
+		.Err(e) => ExpectErrKind(t, e.kind, .InvalidData, "before step")
+	}
+
+	let replayState = input.InputState.New(m)
+	fi = 0
+	for !player.IsDone() {
+		match player.StepAndFeed(replayState) {
+			.Some(frame) => {
+				let actualHash = HashInputSnapshot(replayState, fi)
+				match player.VerifyLastFrameHash(actualHash) {
+					.Ok(_) => {}
+					.Err(e) => t.Fail(e.ToString())
+				}
+				t.Equal(actualHash, hashes[fi], "replayed hash frame " + fi.ToString())
+				t.Equal(frame.dtMs, 16.0, "frame dtMs")
+				if fi == 0 {
+					t.Assert(replayState.Pressed("jump"), "frame0 jump Pressed")
+				} else if fi == 1 {
+					t.Assert(!replayState.Pressed("jump") && replayState.Down("jump"), "frame1 repeat ignored")
+					t.Assert(replayState.Down("right"), "frame1 right Down")
+				} else if fi == 2 {
+					t.Assert(replayState.Released("jump"), "frame2 jump Released")
+					t.Assert(replayState.Down("fire"), "frame2 fire Down")
+				}
+				replayState.EndFrame()
+			}
+			.None => t.Fail("unexpected EOF")
+		}
+		fi += 1
+	}
+	t.Equal(player.Remaining(), 0, "player done")
+	match player.NextFrame() {
+		.Some(_) => t.Fail("expected None at EOF")
+		.None => {}
+	}
+	match player.VerifyStateHash(0, hashes[0] ^ 1u64) {
+		.Ok(_) => t.Fail("mismatch should fail")
+		.Err(e) => ExpectErrKind(t, e.kind, .StateHashMismatch, "hash mismatch detected")
+	}
+	match player.VerifyStateHash(99, 0u64) {
+		.Ok(_) => t.Fail("out of range frame index should fail")
+		.Err(e) => ExpectErrKind(t, e.kind, .InvalidData, "out of range frame index")
+	}
+}
+
+@Test
+fun TestAdversarialCorruptTruncationAndHeader(t: ^testing.Test) {
+	let rec = ReplayRecorder.New(1u64)
+	_ = rec.RecordFrameWithHash(16.0, MakeAll12Events().AsSlice(), 12345u64)
+	let valid = match rec.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let limits = ReplayLimits.Default()
+
+	// 1. Truncation at every byte offset 0 .. len-1.
+	var cut: I64 = 0
+	for cut < valid.Len() {
+		let sub = valid.AsSlice()[0..cut]
+		if cut < HEADER_LEN + TRAILER_LEN {
+			ExpectDecodeErr(t, sub, limits, .Truncated, "truncated short at " + cut.ToString())
+		} else {
+			// Shorter buffer fails CRC check because trailing 4 bytes are now payload bytes.
+			ExpectDecodeErr(t, sub, limits, .BadCrc, "truncated at " + cut.ToString())
+		}
+		cut += 1
+	}
+
+	// 2. Bad magic.
+	let badMagic = CloneBytes(valid.AsSlice())
+	badMagic[0] = 0x58u8
+	ExpectDecodeErr(t, badMagic.AsSlice(), limits, .BadMagic, "bad magic")
+
+	// 3. Bad version.
+	let badVer = CloneBytes(valid.AsSlice())
+	badVer[4] = 2u8
+	PatchCrc32(badVer)
+	ExpectDecodeErr(t, badVer.AsSlice(), limits, .BadVersion, "bad version 2")
+
+	// 4. Bit flips in header seed, body, and CRC trailer -> BadCrc.
+	let flipOffsets: List[I64] = [6, 14, 18, 26, valid.Len() - 1]
+	var i: I64 = 0
+	for i < flipOffsets.Len() {
+		let mutBuf = CloneBytes(valid.AsSlice())
+		mutBuf[flipOffsets[i]] = mutBuf[flipOffsets[i]] ^ 0x01u8
+		ExpectDecodeErr(t, mutBuf.AsSlice(), limits, .BadCrc, "bit flip at " + flipOffsets[i].ToString())
+		i += 1
+	}
+
+	// 5. Trailing garbage before valid recomputed CRC -> TrailingData.
+	let trailing = CloneBytes(valid.AsSlice()[0..valid.Len() - TRAILER_LEN])
+	trailing.Push(0xAAu8)
+	PutU32LE(trailing, 0u32)
+	PatchCrc32(trailing)
+	ExpectDecodeErr(t, trailing.AsSlice(), limits, .TrailingData, "trailing garbage")
+
+	// 6. Unknown frame flag bit (0x02) with valid CRC -> Corrupt.
+	let badFlag = CloneBytes(valid.AsSlice())
+	badFlag[HEADER_LEN + 8] = 0x02u8
+	PatchCrc32(badFlag)
+	ExpectDecodeErr(t, badFlag.AsSlice(), limits, .Corrupt, "unknown frame flag")
+
+	// 7. Unknown event tag (12) with valid CRC -> Corrupt.
+	let badTag = CloneBytes(valid.AsSlice())
+	badTag[HEADER_LEN + 8 + 1 + 8 + 4] = 12u8
+	PatchCrc32(badTag)
+	ExpectDecodeErr(t, badTag.AsSlice(), limits, .Corrupt, "unknown event tag")
+
+	// 8. Non-finite dtMs (NaN, +Inf) and negative dtMs (-1.0) in wire format with valid CRC -> Corrupt.
+	let badDtBits: List[U64] = [0x7FF8000000000000u64, 0x7FF0000000000000u64, 0xFFF0000000000000u64, F64ToBits(-1.0)]
+	i = 0
+	for i < badDtBits.Len() {
+		let badDt = CloneBytes(valid.AsSlice())
+		WriteU64LEAt(badDt, HEADER_LEN, badDtBits[i])
+		PatchCrc32(badDt)
+		ExpectDecodeErr(t, badDt.AsSlice(), limits, .Corrupt, "invalid wire dtMs " + i.ToString())
+		i += 1
+	}
+
+	// 9. Forged valid-CRC NaN inside MouseMove event payload -> Corrupt.
+	let recM = ReplayRecorder.New(1u64)
+	_ = recM.RecordFrame(16.0, [.MouseMove(1.0, 2.0)])
+	let badEvFloat = match recM.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	WriteU64LEAt(badEvFloat, HEADER_LEN + MIN_FRAME_BYTES + 1, 0x7FF8000000000000u64)
+	PatchCrc32(badEvFloat)
+	ExpectDecodeErr(t, badEvFloat.AsSlice(), limits, .Corrupt, "wire NaN in MouseMove")
+}
+
+@Test
+fun TestAdversarialLimitsPreAllocAndInvalidInputs(t: ^testing.Test) {
+	let limits = ReplayLimits.Default()
+
+	// Forged valid-CRC 22-byte header claiming 1,000,000 frames must fail without allocating 1M frames.
+	let forgedFrames: List[U8] = [REPLAY_MAGIC_0, REPLAY_MAGIC_1, REPLAY_MAGIC_2, REPLAY_MAGIC_3]
+	PutU16LE(forgedFrames, REPLAY_VERSION)
+	PutU64LE(forgedFrames, 0u64)
+	PutU32LE(forgedFrames, 1000000u32)
+	PutU32LE(forgedFrames, 0u32)
+	PatchCrc32(forgedFrames)
+	ExpectDecodeErr(t, forgedFrames.AsSlice(), limits, .Truncated, "forged frameCount > remaining")
+	ExpectDecodeErr(t, forgedFrames.AsSlice(), ReplayLimits{ maxFrames: 100 }, .LimitExceeded, "forged frameCount > maxFrames")
+
+	// Forged valid-CRC 1-frame stream claiming 60,000 events must fail without pre-allocating 60k events.
+	let forgedEvs: List[U8] = [REPLAY_MAGIC_0, REPLAY_MAGIC_1, REPLAY_MAGIC_2, REPLAY_MAGIC_3]
+	PutU16LE(forgedEvs, REPLAY_VERSION)
+	PutU64LE(forgedEvs, 0u64)
+	PutU32LE(forgedEvs, 1u32)
+	PutF64LE(forgedEvs, 16.0)
+	forgedEvs.Push(0u8)
+	PutU32LE(forgedEvs, 60000u32)
+	PutU32LE(forgedEvs, 0u32)
+	PatchCrc32(forgedEvs)
+	ExpectDecodeErr(t, forgedEvs.AsSlice(), limits, .Truncated, "forged eventCount > remaining")
+	ExpectDecodeErr(t, forgedEvs.AsSlice(), ReplayLimits{ maxEventsPerFrame: 10 }, .LimitExceeded, "forged eventCount > maxEventsPerFrame")
+
+	// Real encoded limits on decode and encode.
+	let rec = ReplayRecorder.New(1u64)
+	_ = rec.RecordFrame(16.0, [.KeyDown(1), .KeyUp(1)])
+	_ = rec.RecordFrame(16.0, [.KeyDown(2), .KeyUp(2)])
+	let snap = rec.Finish()
+	let bytes = match snap.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxBytes: 30 }, .LimitExceeded, "decode maxBytes")
+	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxFrames: 1 }, .LimitExceeded, "decode maxFrames")
+	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxEventsPerFrame: 1 }, .LimitExceeded, "decode maxEventsPerFrame")
+	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxTotalEvents: 3 }, .LimitExceeded, "decode maxTotalEvents")
+	ExpectEncodeErr(t, snap, ReplayLimits{ maxBytes: 30 }, .LimitExceeded, "encode maxBytes")
+	ExpectEncodeErr(t, snap, ReplayLimits{ maxFrames: 1 }, .LimitExceeded, "encode maxFrames")
+	ExpectEncodeErr(t, snap, ReplayLimits{ maxEventsPerFrame: 1 }, .LimitExceeded, "encode maxEventsPerFrame")
+	ExpectEncodeErr(t, snap, ReplayLimits{ maxTotalEvents: 3 }, .LimitExceeded, "encode maxTotalEvents")
+	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxBytes: 10 }, .InvalidData, "invalid maxBytes")
+	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxFrames: -1 }, .InvalidData, "invalid maxFrames")
+
+	// Invalid dtMs and non-finite event floats rejected on record/encode.
+	let nan = MakeNanF64()
+	let pinf = MakePosInfF64()
+	let ninf = MakeNegInfF64()
+	let badDts: List[F64] = [nan, pinf, ninf, -0.5]
+	var i: I64 = 0
+	for i < badDts.Len() {
+		let d = ReplayData{ seed: 0u64; frames: [ReplayFrame.New(badDts[i], [])] }
+		ExpectEncodeErr(t, d, limits, .InvalidData, "invalid dtMs " + i.ToString())
+		i += 1
+	}
+	let badEvs: List[input.InputEvent] = [.MouseMove(nan, 0.0), .MouseWheel(0.0, pinf), .TouchStart(1, ninf, 0.0), .TouchMove(1, 0.0, nan), .PadAxis(0, 0, pinf)]
+	i = 0
+	for i < badEvs.Len() {
+		let d = ReplayData{ seed: 0u64; frames: [ReplayFrame.New(16.0, [badEvs[i]])] }
+		ExpectEncodeErr(t, d, limits, .InvalidData, "non-finite event " + i.ToString())
+		i += 1
+	}
+}
+
+fun BuildStressReplay(t: ^testing.Test, frameCount: I64) -> struct(List[U8], U64) {
+	let m = MakeTestMap(t)
+	let s = input.InputState.New(m)
+	let rec = ReplayRecorder.New(0x5EED5EED12345678u64)
+	var lastHash: U64 = 0u64
+	var f: I64 = 0
+	for f < frameCount {
+		let evs: List[input.InputEvent] = [if f % 2 == 0 { .KeyDown(input.KEY_SPACE) } else { .KeyUp(input.KEY_SPACE) }, .MouseMove((f % 1920) as F64, (f % 1080) as F64), .MouseWheel(0.0, if f % 3 == 0 { 1.0 } else { -0.5 }), .PadAxis(0, input.PAD_AXIS_LEFT_X, ((f % 200) as F64 - 100.0) / 100.0), if f % 4 == 0 { .TouchStart(f, 1.0, 2.0) } else { .TouchEnd(f - 1) }]
+		var ei: I64 = 0
+		for ei < evs.Len() {
+			s.Feed(evs[ei])
+			ei += 1
+		}
+		lastHash = HashInputSnapshot(s, f)
+		match rec.RecordFrameWithHash(16.0, evs.AsSlice(), lastHash) {
+			.Ok(_) => {}
+			.Err(e) => t.Fail(e.ToString())
+		}
+		s.EndFrame()
+		f += 1
+	}
+	let encoded = match rec.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			List[U8].New()
+		}
+	}
+	.(encoded, lastHash)
+}
+
+@Test
+fun TestDeterministicStress2000Frames(t: ^testing.Test) {
+	let r1 = BuildStressReplay(t, 2000)
+	let r2 = BuildStressReplay(t, 2000)
+	AssertBytesEqual(t, r1.0.AsSlice(), r2.0.AsSlice(), "2000-frame encode deterministic")
+	t.Equal(r1.1, r2.1, "final hash deterministic")
+
+	let m = MakeTestMap(t)
+	let player = match ReplayPlayer.FromBytes(r1.0.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(player.FrameCount(), 2000, "2000 frames decoded")
+	var pass: I64 = 0
+	for pass < 2 {
+		player.Reset()
+		let st = input.InputState.New(m)
+		var fi: I64 = 0
+		var finalHash: U64 = 0u64
+		for !player.IsDone() {
+			_ = player.StepAndFeed(st)
+			finalHash = HashInputSnapshot(st, fi)
+			match player.VerifyLastFrameHash(finalHash) {
+				.Ok(_) => {}
+				.Err(e) => t.Fail(e.ToString())
+			}
+			st.EndFrame()
+			fi += 1
+		}
+		t.Equal(fi, 2000, "pass frame count")
+		t.Equal(finalHash, r1.1, "pass final hash")
+		pass += 1
+	}
+}
+
+@Test
+fun TestConcurrentDecodeAndReplayRace(t: ^testing.Test) {
+	let built = BuildStressReplay(t, 300)
+	let sharedBytes = box built.0
+	let expectedHash = built.1
+	let m = MakeTestMap(t)
+
+	// Non-serializing cap=4 token gate keeps workers concurrent while satisfying race-detector epochs.
+	let gate = Channel[I64].New(4)
+	_ = gate <- 1
+	_ = gate <- 1
+	_ = gate <- 1
+	_ = gate <- 1
+
+	let handles: List[Task[U64]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let th = spawn {
+			var last: U64 = 0u64
+			var iter: I64 = 0
+			for iter < 8 {
+				let tok = match <-gate {
+					.Some(v) => v
+					.None => 0
+				}
+				match ReplayPlayer.FromBytes((*sharedBytes).AsSlice()) {
+					.Ok(player) => {
+						let st = input.InputState.New(m)
+						var fi: I64 = 0
+						for !player.IsDone() {
+							_ = player.StepAndFeed(st)
+							let h = HashInputSnapshot(st, fi)
+							match player.VerifyLastFrameHash(h) {
+								.Ok(_) => {
+									last = h
+								}
+								.Err(_) => {
+									last = 0u64
+								}
+							}
+							st.EndFrame()
+							fi += 1
+						}
+					}
+					.Err(_) => {
+						last = 0u64
+					}
+				}
+				_ = gate <- tok
+				iter += 1
+			}
+			last
+		}
+		handles.Push(th)
+		w += 1
+	}
+
+	var i: I64 = 0
+	for i < handles.Len() {
+		let got = handles[i].Join()
+		t.Equal(got, expectedHash, "worker " + i.ToString() + " final hash")
+		i += 1
+	}
+}
