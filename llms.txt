@@ -1,0 +1,115 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Pure safe LREP binary wire format codec, limits, and IEEE-754 F64 bit helpers.
+- `pub const REPLAY_MAGIC_0: U8` — Magic bytes prefixing every LREP v1 replay stream (`"LREP"`).
+- `pub const REPLAY_MAGIC_1: U8` — Magic bytes prefixing every LREP v1 replay stream (`"LREP"`).
+- `pub const REPLAY_MAGIC_2: U8` — Magic bytes prefixing every LREP v1 replay stream (`"LREP"`).
+- `pub const REPLAY_MAGIC_3: U8` — Magic bytes prefixing every LREP v1 replay stream (`"LREP"`).
+- `pub const REPLAY_VERSION: U16` — Current LREP binary format version.
+- `pub const HEADER_LEN: I64` — Fixed header size: magic (4) + version (2) + seed (8) + frameCount (4).
+- `pub const TRAILER_LEN: I64` — Fixed trailer size: IEEE 802.3 CRC-32 (4).
+- `pub const MIN_FRAME_BYTES: I64` — Minimum bytes required for a single frame: dtMs (8) + flags (1) + eventCount (4).
+- `pub const MIN_EVENT_BYTES: I64` — Minimum bytes required for a single event: tag (1) + smallest payload (4).
+- `pub const FLAG_HAS_STATE_HASH: U8` — Frame flag bit indicating an 8-byte little-endian `stateHash: U64` follows `flags`.
+- `pub const DEFAULT_MAX_BYTES: I64` — Default maximum encoded replay size in bytes (64 MiB).
+- `pub const DEFAULT_MAX_FRAMES: I64` — Default maximum number of frames in a replay (1,000,000).
+- `pub const DEFAULT_MAX_EVENTS_PER_FRAME: I64` — Default maximum number of events allowed in a single frame (65,536).
+- `pub const DEFAULT_MAX_TOTAL_EVENTS: I64` — Default maximum cumulative number of events across all frames (10,000,000).
+- `pub struct ReplayLimits { pub maxBytes: I64 pub maxFrames: I64 pub maxEventsPerFrame: I64 pub maxTotalEvents: I64 }` — Pre-allocation and safety budgets enforced during replay recording, encoding, and decoding.
+- `pub fun ReplayLimits.Default() -> ReplayLimits` — Returns default replay safety limits.
+- `pub fun ValidateLimits(limits: ReplayLimits) -> Result[Unit,ReplayError]`
+- `pub fun IsFiniteF64(v: F64) -> Bool` — Returns `true` when `v` is neither NaN nor infinite.
+- `pub fun F64ToBits(v: F64) -> U64` — Converts a finite IEEE-754 `F64` to its exact 64-bit representation without pointer casts.
+- `pub fun BitsToF64(bits: U64) -> Result[F64,ReplayError]` — Converts a 64-bit IEEE-754 bit pattern back to `F64`, rejecting NaN and Inf.
+- `pub fun PutU16LE(dst: List[U8], v: U16)`
+- `pub fun PutU32LE(dst: List[U8], v: U32)`
+- `pub fun PutU64LE(dst: List[U8], v: U64)`
+- `pub fun PutI32LE(dst: List[U8], v: I32)`
+- `pub fun PutI64LE(dst: List[U8], v: I64)`
+- `pub fun PutF64LE(dst: List[U8], v: F64)`
+- `pub fun ReadU32LEAt(data: Slice[U8], pos: I64) -> U32`
+- `pub struct BufReader { pub data: Slice[U8] pub pos: I64 pub end: I64 }`
+- `pub fun BufReader.New(data: Slice[U8], start: I64, end: I64) -> BufReader`
+- `pub fun BufReader.Remaining(self) -> I64`
+- `pub fun BufReader.ReadU8(var self) -> Result[U8,ReplayError]`
+- `pub fun BufReader.ReadU16LE(var self) -> Result[U16,ReplayError]`
+- `pub fun BufReader.ReadU32LE(var self) -> Result[U32,ReplayError]`
+- `pub fun BufReader.ReadU64LE(var self) -> Result[U64,ReplayError]`
+- `pub fun BufReader.ReadI32LE(var self) -> Result[I32,ReplayError]`
+- `pub fun BufReader.ReadI64LE(var self) -> Result[I64,ReplayError]`
+- `pub fun BufReader.ReadF64LE(var self) -> Result[F64,ReplayError]`
+- `pub fun BufReader.ReadEvent(var self) -> Result[input.InputEvent,ReplayError]` — Decodes a single `input.InputEvent`, rejecting unknown tags, truncation, and non-finite floats.
+- `pub fun ValidateAndSizeEvent(ev: input.InputEvent) -> Result[I64,ReplayError]` — Validates an `input.InputEvent` and returns its encoded byte length.
+- `pub fun WriteEvent(dst: List[U8], ev: input.InputEvent)` — Encodes a previously validated `input.InputEvent` into `dst`.
+- `pub enum ReplayErrorKind { BadMagic BadVersion BadCrc Truncated TrailingData Corrupt InvalidData LimitExceeded StateHashMismatch EndOfReplay }` — Classification of replay recording, decoding, limit, and verification failures.
+- `pub fun ReplayErrorKind.ToString(self) -> String` — Returns the canonical machine-friendly name of this error kind.
+- `pub struct ReplayError { pub kind: ReplayErrorKind pub message: String }` — Structured error returned by fallible replay operations.
+- `pub fun ReplayError.New(kind: ReplayErrorKind, message: String) -> ReplayError` — Creates a structured replay error with the given kind and message.
+- `pub fun ReplayError.ToString(self) -> String` — Formats the error as `"replay: <Kind>: <message>"`.
+- `pub struct ReplayRecorder { /* private fields */ }` — Records deterministic simulation frames (`dtMs`, `InputEvent` list, and optional state hash).
+- `pub fun ReplayRecorder.New(seed: U64) -> ^ReplayRecorder` — Creates a new recorder with `seed` and `ReplayLimits.Default()`.
+- `pub fun ReplayRecorder.NewWithLimits(seed: U64, limits: ReplayLimits) -> Result[^ReplayRecorder,ReplayError]` — Creates a new recorder with `seed` and validated custom safety limits.
+- `pub fun ReplayRecorder.Seed(self) -> U64` — Returns the deterministic PRNG seed stored in the replay header.
+- `pub fun ReplayRecorder.FrameCount(self) -> I64` — Returns the number of committed frames recorded so far.
+- `pub fun ReplayRecorder.TotalEvents(self) -> I64` — Returns the total number of events across committed and pending frames.
+- `pub fun ReplayRecorder.RecordEvent(var self, ev: input.InputEvent) -> Result[Unit,ReplayError]` — Appends a single input event to the current uncommitted frame buffer.
+- `pub fun ReplayRecorder.CommitFrame(var self, dtMs: F64) -> Result[Unit,ReplayError]` — Commits all buffered events as a new frame without a state hash.
+- `pub fun ReplayRecorder.CommitFrameWithHash(var self, dtMs: F64, stateHash: U64) -> Result[Unit,ReplayError]` — Commits all buffered events as a new frame with an integer/fixed-point state hash.
+- `pub fun ReplayRecorder.RecordFrame(var self, dtMs: F64, events: Slice[input.InputEvent]) -> Result[Unit,ReplayError]` — Appends a complete frame without a state hash (does not disturb pending buffered events).
+- `pub fun ReplayRecorder.RecordFrameWithHash(var self, dtMs: F64, events: Slice[input.InputEvent], stateHash: U64) -> Result[Unit,ReplayError]` — Appends a complete frame with an integer/fixed-point state hash.
+- `pub fun ReplayRecorder.Reset(var self)` — Clears recorded and pending frames while keeping the same seed and limits.
+- `pub fun ReplayRecorder.Finish(self) -> ReplayData` — Builds a detached `ReplayData` snapshot containing all committed frames.
+- `pub fun ReplayRecorder.Encode(self) -> Result[List[U8],ReplayError]` — Encodes all committed frames into deterministic `"LREP"` v1 bytes.
+- `pub struct ReplayPlayer { /* private fields */ }` — Steps through a decoded `ReplayData` stream and optionally feeds events into `input.InputState`.
+- `pub fun ReplayPlayer.New(data: ReplayData) -> ^ReplayPlayer` — Wraps a `ReplayData` value for sequential replay starting at frame `0`.
+- `pub fun ReplayPlayer.FromBytes(bytes: Slice[U8]) -> Result[^ReplayPlayer,ReplayError]` — Decodes `"LREP"` v1 bytes with `ReplayLimits.Default()` and creates a player.
+- `pub fun ReplayPlayer.FromBytesWithLimits(bytes: Slice[U8], limits: ReplayLimits) -> Result[^ReplayPlayer,ReplayError]` — Decodes `"LREP"` v1 bytes enforcing `limits` and creates a player.
+- `pub fun ReplayPlayer.Seed(self) -> U64` — Returns the deterministic PRNG seed stored in the replay header.
+- `pub fun ReplayPlayer.FrameCount(self) -> I64` — Returns the total number of frames in the replay.
+- `pub fun ReplayPlayer.Cursor(self) -> I64` — Returns the zero-based index of the next frame to be consumed.
+- `pub fun ReplayPlayer.Remaining(self) -> I64` — Returns the number of unconsumed frames remaining.
+- `pub fun ReplayPlayer.IsDone(self) -> Bool` — Returns `true` when all frames have been consumed.
+- `pub fun ReplayPlayer.Reset(var self)` — Rewinds the replay cursor back to frame `0`.
+- `pub fun ReplayPlayer.PeekFrame(self) -> Option[ReplayFrame]` — Returns the current frame without advancing the cursor, or `.None` at EOF.
+- `pub fun ReplayPlayer.NextFrame(var self) -> Option[ReplayFrame]` — Consumes and returns the next frame, advancing the cursor, or `.None` at EOF.
+- `pub fun ReplayPlayer.StepAndFeed(var self, state: ^input.InputState) -> Option[ReplayFrame]` — Consumes the next frame and feeds all of its events into `state` in recorded order.
+- `pub fun ReplayPlayer.VerifyStateHash(self, frameIndex: I64, actualHash: U64) -> Result[Unit,ReplayError]` — Verifies `actualHash` against the recorded state hash of `frameIndex`.
+- `pub fun ReplayPlayer.VerifyLastFrameHash(self, actualHash: U64) -> Result[Unit,ReplayError]` — Verifies `actualHash` against the most recently consumed frame (`cursor - 1`).
+- `pub struct StateHasher { /* private fields */ }` — Deterministic FNV-1a 64-bit hasher for integer and fixed-point simulation state.
+- `pub fun StateHasher.New() -> StateHasher` — Creates a new `StateHasher` seeded with the FNV-1a 64-bit offset basis.
+- `pub fun StateHasher.Reset(var self)` — Resets the hasher back to its initial offset basis.
+- `pub fun StateHasher.WriteU8(var self, v: U8)` — Absorbs a single byte into the hash state.
+- `pub fun StateHasher.WriteBool(var self, v: Bool)` — Absorbs a boolean value (`0` or `1`) into the hash state.
+- `pub fun StateHasher.WriteU32(var self, v: U32)` — Absorbs a 32-bit unsigned integer in little-endian byte order.
+- `pub fun StateHasher.WriteI32(var self, v: I32)` — Absorbs a 32-bit signed integer in little-endian two's-complement order.
+- `pub fun StateHasher.WriteU64(var self, v: U64)` — Absorbs a 64-bit unsigned integer in little-endian byte order.
+- `pub fun StateHasher.WriteI64(var self, v: I64)` — Absorbs a 64-bit signed integer in little-endian two's-complement order.
+- `pub fun StateHasher.WriteFixed(var self, scaledValue: I64)` — Absorbs a fixed-point integer quantity in little-endian order.
+- `pub fun StateHasher.Finish(self) -> U64` — Returns the finalized 64-bit FNV-1a digest.
+- `pub struct ReplayFrame { pub dtMs: F64 pub events: List[input.InputEvent] pub stateHash: Option[U64] }` — A single recorded simulation frame containing delta time, input events, and optional state hash.
+- `pub fun ReplayFrame.New(dtMs: F64, events: List[input.InputEvent]) -> ReplayFrame` — Constructs a `ReplayFrame` without an expected state hash.
+- `pub fun ReplayFrame.WithHash(dtMs: F64, events: List[input.InputEvent], stateHash: U64) -> ReplayFrame` — Constructs a `ReplayFrame` with an integer/fixed-point state verification hash.
+- `pub fun ValidateDtMs(dtMs: F64) -> Result[F64,ReplayError]` — Validates a frame's `dtMs` and returns its canonical non-negative representation (`-0.0` -> `+0.0`).
+- `pub struct ReplayData { pub seed: U64 pub frames: List[ReplayFrame] }` — Complete decoded or recorded LREP replay stream.
+- `pub fun ReplayData.New(seed: U64) -> ReplayData` — Creates an empty `ReplayData` initialized with `seed`.
+- `pub fun ReplayData.FrameCount(self) -> I64` — Returns the number of frames in this replay.
+- `pub fun ReplayData.TotalEvents(self) -> I64` — Returns the total number of input events across all frames.
+- `pub fun ReplayData.Encode(self) -> Result[List[U8],ReplayError]` — Encodes this replay into deterministic `"LREP"` v1 bytes using `ReplayLimits.Default()`.
+- `pub fun ReplayData.EncodeWithLimits(self, limits: ReplayLimits) -> Result[List[U8],ReplayError]` — Encodes this replay into deterministic `"LREP"` v1 bytes enforcing `limits`.
+- `pub fun ReplayData.Decode(data: Slice[U8]) -> Result[ReplayData,ReplayError]` — Decodes and verifies an `"LREP"` v1 byte slice using `ReplayLimits.Default()`.
+- `pub fun ReplayData.DecodeWithLimits(data: Slice[U8], limits: ReplayLimits) -> Result[ReplayData,ReplayError]` — Decodes and verifies an `"LREP"` v1 byte slice with strict pre-allocation limits.
+
