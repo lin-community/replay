@@ -1,0 +1,151 @@
+//! Example: Record deterministic frame inputs with integer state hashes into
+//! an LREP binary buffer, decode them back, and verify bit-exact playback.
+//!
+//! Run from the package root:
+//!   lin run examples/deterministic_playback.lin
+
+import input
+import replay
+
+fun HashState(frameIdx: I64, px: I64, py: I64, state: ^input.InputState) -> U64 {
+	var h = replay.StateHasher.New()
+	h.WriteI64(frameIdx)
+	h.WriteI64(px)
+	h.WriteI64(py)
+	h.WriteBool(state.Down("left"))
+	h.WriteBool(state.Down("right"))
+	h.WriteBool(state.Pressed("jump"))
+	h.WriteBool(state.Down("fire"))
+	h.Finish()
+}
+
+struct PlayerPos {
+	x: I64
+	y: I64
+}
+
+fun StepSim(state: ^input.InputState, pos: PlayerPos) -> PlayerPos {
+	var nx = pos.x
+	var ny = pos.y
+	if state.Down("left") {
+		nx -= 2
+	}
+	if state.Down("right") {
+		nx += 2
+	}
+	if state.Pressed("jump") {
+		ny += 10
+	} else if ny > 0 {
+		ny -= 2
+	}
+	PlayerPos{ x: nx; y: ny }
+}
+
+pub fun Main() -> I64 {
+	let bindings = input.InputMap.New()
+	match bindings.BindKey("left", input.KEY_A) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("bind left failed: " + e.ToString())
+			return 1
+		}
+	}
+	match bindings.BindKey("right", input.KEY_D) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("bind right failed: " + e.ToString())
+			return 1
+		}
+	}
+	match bindings.BindKey("jump", input.KEY_SPACE) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("bind jump failed: " + e.ToString())
+			return 1
+		}
+	}
+	match bindings.BindPadButton("fire", 0, input.PAD_BUTTON_SOUTH) {
+		.Ok(_) => {}
+		.Err(e) => {
+			Println("bind fire failed: " + e.ToString())
+			return 1
+		}
+	}
+
+	let liveState = input.InputState.New(bindings)
+	let recorder = replay.ReplayRecorder.New(20261224u64)
+
+	// Scripted 6-frame input sequence (16.666 ms fixed step).
+	let script: List[List[input.InputEvent]] = [[.KeyDown(input.KEY_D)], [.KeyDown(input.KEY_SPACE)], [.PadButtonDown(0, input.PAD_BUTTON_SOUTH)], [.KeyUp(input.KEY_SPACE)], [.KeyUp(input.KEY_D), .KeyDown(input.KEY_A)], [.PadButtonUp(0, input.PAD_BUTTON_SOUTH), .KeyUp(input.KEY_A)]]
+
+	var pos = PlayerPos{ x: 0; y: 0 }
+	var fi: I64 = 0
+	for fi < script.Len() {
+		let evs = script[fi]
+		var ei: I64 = 0
+		for ei < evs.Len() {
+			let ev = evs[ei]
+			liveState.Feed(ev)
+			match recorder.RecordEvent(ev) {
+				.Ok(_) => {}
+				.Err(e) => {
+					Println("RecordEvent failed: " + e.ToString())
+					return 1
+				}
+			}
+			ei += 1
+		}
+		pos = StepSim(liveState, pos)
+		let hash = HashState(fi, pos.x, pos.y, liveState)
+		match recorder.CommitFrameWithHash(16.666, hash) {
+			.Ok(_) => {}
+			.Err(e) => {
+				Println("CommitFrameWithHash failed: " + e.ToString())
+				return 1
+			}
+		}
+		liveState.EndFrame()
+		fi += 1
+	}
+
+	let encoded = match recorder.Encode() {
+		.Ok(b) => b
+		.Err(e) => {
+			Println("Encode failed: " + e.ToString())
+			return 1
+		}
+	}
+
+	// Decode and replay strictly from the serialized LREP bytes.
+	let player = match replay.ReplayPlayer.FromBytes(encoded.AsSlice()) {
+		.Ok(p) => p
+		.Err(e) => {
+			Println("FromBytes failed: " + e.ToString())
+			return 1
+		}
+	}
+	let replayState = input.InputState.New(bindings)
+	var rpos = PlayerPos{ x: 0; y: 0 }
+	var rfi: I64 = 0
+	for !player.IsDone() {
+		match player.StepAndFeed(replayState) {
+			.Some(_) => {
+				rpos = StepSim(replayState, rpos)
+				let hash = HashState(rfi, rpos.x, rpos.y, replayState)
+				match player.VerifyLastFrameHash(hash) {
+					.Ok(_) => {}
+					.Err(e) => {
+						Println("VerifyLastFrameHash failed: " + e.ToString())
+						return 1
+					}
+				}
+				replayState.EndFrame()
+				rfi += 1
+			}
+			.None => break
+		}
+	}
+
+	Println("replayed frames=${rfi}, bytes=${encoded.Len()}, seed=${player.Seed()}, live=(${pos.x},${pos.y}), replay=(${rpos.x},${rpos.y})")
+	0
+}

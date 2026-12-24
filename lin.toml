@@ -1,6 +1,6 @@
 [package]
 name = "replay"
-version = "0.1.1"
+version = "0.1.2"
 entry = "src"
 lin = ">=0.21.0"
 description = "Pure-Lin deterministic LREP binary frame-input recorder and replayer with CRC32 integrity, optional integer/fixed-point state hashes, and strict pre-allocation limits."
