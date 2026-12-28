@@ -1,5 +1,6 @@
 //! Pure safe LREP binary wire format codec, limits, and IEEE-754 F64 bit helpers.
 
+import core.mem
 import input
 
 /// Magic bytes prefixing every LREP v1 replay stream (`"LREP"`).
@@ -55,35 +56,6 @@ const TAG_PAD_AXIS: U8 = 11u8
 // Maximum representable U32 count as I64 (guards 32-bit header counts).
 const MAX_U32_AS_I64: I64 = 4294967295
 
-// Exact powers of two used for pure-safe IEEE-754 binary64 bit conversion.
-const P2_1: F64 = 2.0
-const P2_2: F64 = 4.0
-const P2_4: F64 = 16.0
-const P2_8: F64 = 256.0
-const P2_16: F64 = 65536.0
-const P2_32: F64 = 4294967296.0
-const P2_50: F64 = 1125899906842624.0
-const P2_52: F64 = 4503599627370496.0
-const P2_64: F64 = P2_32 * P2_32
-const P2_128: F64 = P2_64 * P2_64
-const P2_256: F64 = P2_128 * P2_128
-const P2_512: F64 = P2_256 * P2_256
-
-const PN2_1: F64 = 0.5
-const PN2_2: F64 = 0.25
-const PN2_4: F64 = 0.0625
-const PN2_8: F64 = 1.0 / P2_8
-const PN2_16: F64 = 1.0 / P2_16
-const PN2_32: F64 = 1.0 / P2_32
-const PN2_50: F64 = 1.0 / P2_50
-const PN2_64: F64 = 1.0 / P2_64
-const PN2_128: F64 = 1.0 / P2_128
-const PN2_256: F64 = 1.0 / P2_256
-const PN2_512: F64 = 1.0 / P2_512
-
-// Smallest positive normal IEEE-754 binary64: 2^-1022.
-const DBL_MIN_NORMAL: F64 = PN2_512 * PN2_512 * P2_2
-
 /// Pre-allocation and safety budgets enforced during replay recording, encoding, and decoding.
 pub struct ReplayLimits {
 	pub maxBytes: I64 = DEFAULT_MAX_BYTES
@@ -121,218 +93,21 @@ pub fun IsFiniteF64(v: F64) -> Bool {
 	v == v && v - v == 0.0
 }
 
-/// Converts a finite IEEE-754 `F64` to its exact 64-bit representation without pointer casts.
+/// Converts a finite IEEE-754 `F64` to its exact 64-bit representation.
 @NoGC
 pub fun F64ToBits(v: F64) -> U64 {
-	if v == 0.0 {
-		return if 1.0 / v < 0.0 {
-			0x8000000000000000u64
-		} else {
-			0u64
-		}
-	}
-	let sign: U64 = if v < 0.0 { 0x8000000000000000u64 } else { 0u64 }
-	var x = if v < 0.0 { -v } else { v }
-	if x < DBL_MIN_NORMAL {
-		// Subnormal: multiply by 2^1074 in exact power-of-two stages to yield an integer in [1, 2^52 - 1].
-		let scaled = x * P2_512 * P2_512 * P2_50
-		return sign | (scaled as I64 as U64)
-	}
-	var exp: I64 = 0
-	if x >= 1.0 {
-		if x >= P2_512 {
-			x = x * PN2_512
-			exp += 512
-		}
-		if x >= P2_256 {
-			x = x * PN2_256
-			exp += 256
-		}
-		if x >= P2_128 {
-			x = x * PN2_128
-			exp += 128
-		}
-		if x >= P2_64 {
-			x = x * PN2_64
-			exp += 64
-		}
-		if x >= P2_32 {
-			x = x * PN2_32
-			exp += 32
-		}
-		if x >= P2_16 {
-			x = x * PN2_16
-			exp += 16
-		}
-		if x >= P2_8 {
-			x = x * PN2_8
-			exp += 8
-		}
-		if x >= P2_4 {
-			x = x * PN2_4
-			exp += 4
-		}
-		if x >= P2_2 {
-			x = x * PN2_2
-			exp += 2
-		}
-		if x >= P2_1 {
-			x = x * PN2_1
-			exp += 1
-		}
-	} else {
-		if x < PN2_512 {
-			x = x * P2_512
-			exp -= 512
-		}
-		if x < PN2_256 {
-			x = x * P2_256
-			exp -= 256
-		}
-		if x < PN2_128 {
-			x = x * P2_128
-			exp -= 128
-		}
-		if x < PN2_64 {
-			x = x * P2_64
-			exp -= 64
-		}
-		if x < PN2_32 {
-			x = x * P2_32
-			exp -= 32
-		}
-		if x < PN2_16 {
-			x = x * P2_16
-			exp -= 16
-		}
-		if x < PN2_8 {
-			x = x * P2_8
-			exp -= 8
-		}
-		if x < PN2_4 {
-			x = x * P2_4
-			exp -= 4
-		}
-		if x < PN2_2 {
-			x = x * P2_2
-			exp -= 2
-		}
-		if x < PN2_1 {
-			x = x * P2_1
-			exp -= 1
-		}
-		if x < 1.0 {
-			x = x * P2_1
-			exp -= 1
-		}
-	}
-	let biasedExp = (exp + 1023) as U64
-	let mant = ((x - 1.0) * P2_52) as I64 as U64
-	sign | (biasedExp << 52u64) | mant
+	// SAFETY: F64 and U64 are both 8-byte plain value types; BitCast preserves exact IEEE-754 bits.
+	unsafe mem.BitCast[U64, F64](v)
 }
 
 /// Converts a 64-bit IEEE-754 bit pattern back to `F64`, rejecting NaN and Inf.
 pub fun BitsToF64(bits: U64) -> F64 ! ReplayError {
-	let neg = (bits >> 63u64) != 0u64
-	let biasedExp = ((bits >> 52u64) & 0x7FFu64) as I64
-	let mant = bits & 0x000FFFFFFFFFFFFFu64
-	if biasedExp == 0x7FF {
+	let biasedExp = (bits >> 52u64) & 0x7FFu64
+	if biasedExp == 0x7FFu64 {
 		return .Err(ReplayError.New(.Corrupt, "non-finite IEEE-754 float (NaN or Inf)"))
 	}
-	if biasedExp == 0 && mant == 0u64 {
-		return .Ok(if neg { -0.0 } else { 0.0 })
-	}
-	if biasedExp == 0 {
-		let v = mant as I64 as F64 * PN2_50 * PN2_512 * PN2_512
-		return .Ok(if neg { -v } else { v })
-	}
-	var v = 1.0 + mant as I64 as F64 / P2_52
-	var e = biasedExp - 1023
-	if e > 0 {
-		if e >= 512 {
-			v = v * P2_512
-			e -= 512
-		}
-		if e >= 256 {
-			v = v * P2_256
-			e -= 256
-		}
-		if e >= 128 {
-			v = v * P2_128
-			e -= 128
-		}
-		if e >= 64 {
-			v = v * P2_64
-			e -= 64
-		}
-		if e >= 32 {
-			v = v * P2_32
-			e -= 32
-		}
-		if e >= 16 {
-			v = v * P2_16
-			e -= 16
-		}
-		if e >= 8 {
-			v = v * P2_8
-			e -= 8
-		}
-		if e >= 4 {
-			v = v * P2_4
-			e -= 4
-		}
-		if e >= 2 {
-			v = v * P2_2
-			e -= 2
-		}
-		if e >= 1 {
-			v = v * P2_1
-			e -= 1
-		}
-	} else if e < 0 {
-		var ne = -e
-		if ne >= 512 {
-			v = v * PN2_512
-			ne -= 512
-		}
-		if ne >= 256 {
-			v = v * PN2_256
-			ne -= 256
-		}
-		if ne >= 128 {
-			v = v * PN2_128
-			ne -= 128
-		}
-		if ne >= 64 {
-			v = v * PN2_64
-			ne -= 64
-		}
-		if ne >= 32 {
-			v = v * PN2_32
-			ne -= 32
-		}
-		if ne >= 16 {
-			v = v * PN2_16
-			ne -= 16
-		}
-		if ne >= 8 {
-			v = v * PN2_8
-			ne -= 8
-		}
-		if ne >= 4 {
-			v = v * PN2_4
-			ne -= 4
-		}
-		if ne >= 2 {
-			v = v * PN2_2
-			ne -= 2
-		}
-		if ne >= 1 {
-			v = v * PN2_1
-			ne -= 1
-		}
-	}
-	.Ok(if neg { -v } else { v })
+	// SAFETY: U64 and F64 are both 8-byte plain value types; NaN/Inf rejected above.
+	.Ok(unsafe mem.BitCast[F64, U64](bits))
 }
 
 pub fun PutU16LE(dst: List[U8], v: U16) {
@@ -365,6 +140,15 @@ pub fun PutF64LE(dst: List[U8], v: F64) {
 }
 
 pub fun ReadU32LEAt(data: Slice[U8], pos: I64) -> U32 {
+	if pos >= 0 && pos <= data.Len() && data.Len() - pos >= 4 {
+		// SAFETY: subtraction bound guarantees 4 readable bytes at `pos`.
+		return fixed (data) {
+			unsafe {
+				let p = data.AsPtr() as *U8
+				mem.ReadUnaligned[U32]((p + pos) as *U32)
+			}
+		}
+	}
 	(data[pos] as U32) | ((data[pos + 1] as U32) << 8u32) | ((data[pos + 2] as U32) << 16u32) |
 		((data[pos + 3] as U32) << 24u32)
 }
@@ -413,9 +197,20 @@ def BufReader {
 	}
 
 	pub fun ReadU64LE(var self) -> U64 ! ReplayError {
-		let lo = try self.ReadU32LE()
-		let hi = try self.ReadU32LE()
-		.Ok((lo as U64) | ((hi as U64) << 32u64))
+		if self.Remaining() < 8 {
+			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading U64"))
+		}
+		let pos = self.pos
+		self.pos = pos + 8
+		let data = self.data
+		// SAFETY: `self.Remaining() >= 8` guarantees 8 readable bytes at `pos`.
+		let v = fixed (data) {
+			unsafe {
+				let p = data.AsPtr() as *U8
+				mem.ReadUnaligned[U64]((p + pos) as *U64)
+			}
+		}
+		.Ok(v)
 	}
 
 	pub fun ReadI32LE(var self) -> I32 ! ReplayError {
