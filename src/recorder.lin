@@ -126,7 +126,12 @@ def ReplayRecorder {
 	}
 
 	/// Appends a complete frame with an integer/fixed-point state hash.
-	pub fun RecordFrameWithHash(var self, dtMs: F64, events: Slice[input.InputEvent], stateHash: U64) -> Unit ! ReplayError {
+	pub fun RecordFrameWithHash(
+		var self,
+		dtMs: F64,
+		events: Slice[input.InputEvent],
+		stateHash: U64,
+	) -> Unit ! ReplayError {
 		self.PushFrame(dtMs, events, .Some(stateHash))
 	}
 

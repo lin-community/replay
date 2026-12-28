@@ -28,7 +28,7 @@ def StateHasher {
 	/// Absorbs a single byte into the hash state.
 	@NoGC
 	pub fun WriteU8(var self, v: U8) {
-		self.state = (self.state ^ v as U64) * FNV1A_PRIME
+		self.state = (self.state ^ (v as U64)) * FNV1A_PRIME
 	}
 
 	/// Absorbs a boolean value (`0` or `1`) into the hash state.
@@ -41,9 +41,9 @@ def StateHasher {
 	@NoGC
 	pub fun WriteU32(var self, v: U32) {
 		self.WriteU8((v & 0xFFu32) as U8)
-		self.WriteU8((v >> 8u32 & 0xFFu32) as U8)
-		self.WriteU8((v >> 16u32 & 0xFFu32) as U8)
-		self.WriteU8((v >> 24u32 & 0xFFu32) as U8)
+		self.WriteU8(((v >> 8u32) & 0xFFu32) as U8)
+		self.WriteU8(((v >> 16u32) & 0xFFu32) as U8)
+		self.WriteU8(((v >> 24u32) & 0xFFu32) as U8)
 	}
 
 	/// Absorbs a 32-bit signed integer in little-endian two's-complement order.
@@ -105,7 +105,9 @@ pub fun ValidateDtMs(dtMs: F64) -> F64 ! ReplayError {
 	if dtMs < 0.0 {
 		return .Err(ReplayError.New(.InvalidData, "frame dtMs must be non-negative"))
 	}
-	if dtMs == 0.0 { return .Ok(0.0) }
+	if dtMs == 0.0 {
+		return .Ok(0.0)
+	}
 	.Ok(dtMs)
 }
 
@@ -194,7 +196,7 @@ def ReplayData {
 			fi += 1
 		}
 
-		var out: List[U8] = List[U8].WithCapacity(totalBytes)
+		let out: List[U8] = List[U8].WithCapacity(totalBytes)
 		out.Push(REPLAY_MAGIC_0)
 		out.Push(REPLAY_MAGIC_1)
 		out.Push(REPLAY_MAGIC_2)
@@ -247,7 +249,8 @@ def ReplayData {
 		if n < HEADER_LEN + TRAILER_LEN {
 			return .Err(ReplayError.New(.Truncated, "replay buffer shorter than LREP header + CRC trailer"))
 		}
-		if data[0] != REPLAY_MAGIC_0 || data[1] != REPLAY_MAGIC_1 || data[2] != REPLAY_MAGIC_2 || data[3] != REPLAY_MAGIC_3 {
+		if data[0] != REPLAY_MAGIC_0 || data[1] != REPLAY_MAGIC_1 ||
+				data[2] != REPLAY_MAGIC_2 || data[3] != REPLAY_MAGIC_3 {
 			return .Err(ReplayError.New(.BadMagic, "invalid magic header (expected LREP)"))
 		}
 
@@ -284,11 +287,11 @@ def ReplayData {
 			}
 			let dt = if dtRaw == 0.0 { 0.0 } else { dtRaw }
 			let flags = try r.ReadU8()
-			if flags & ~FLAG_HAS_STATE_HASH != 0u8 {
+			if (flags & ~FLAG_HAS_STATE_HASH) != 0u8 {
 				return .Err(ReplayError.New(.Corrupt, "unknown frame flag bits: " + flags.ToString()))
 			}
 			var stateHash: ?U64 = .None
-			if flags & FLAG_HAS_STATE_HASH != 0u8 {
+			if (flags & FLAG_HAS_STATE_HASH) != 0u8 {
 				let h = try r.ReadU64LE()
 				stateHash = .Some(h)
 			}

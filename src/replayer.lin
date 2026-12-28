@@ -44,11 +44,7 @@ def ReplayPlayer {
 	/// Returns the number of unconsumed frames remaining.
 	pub fun Remaining(self) -> I64 {
 		let rem = self.data.frames.Len() - self.cursor
-		if rem > 0 {
-			rem
-		} else {
-			0
-		}
+		if rem > 0 { rem } else { 0 }
 	}
 
 	/// Returns `true` when all frames have been consumed.
@@ -63,13 +59,17 @@ def ReplayPlayer {
 
 	/// Returns the current frame without advancing the cursor, or `.None` at EOF.
 	pub fun PeekFrame(self) -> ?ReplayFrame {
-		if self.cursor >= self.data.frames.Len() { return .None }
+		if self.cursor >= self.data.frames.Len() {
+			return .None
+		}
 		.Some(self.data.frames[self.cursor])
 	}
 
 	/// Consumes and returns the next frame, advancing the cursor, or `.None` at EOF.
 	pub fun NextFrame(var self) -> ?ReplayFrame {
-		if self.cursor >= self.data.frames.Len() { return .None }
+		if self.cursor >= self.data.frames.Len() {
+			return .None
+		}
 		let f = self.data.frames[self.cursor]
 		self.cursor += 1
 		.Some(f)
@@ -101,7 +101,11 @@ def ReplayPlayer {
 		match self.data.frames[frameIndex].stateHash {
 			.Some(expected) => {
 				if expected != actualHash {
-					return .Err(ReplayError.New(.StateHashMismatch, "frame " + frameIndex.ToString() + " expected hash " + expected.ToString() + ", got " + actualHash.ToString()))
+					return .Err(ReplayError.New(
+						.StateHashMismatch,
+						"frame " + frameIndex.ToString() + " expected hash " +
+							expected.ToString() + ", got " + actualHash.ToString(),
+					))
 				}
 				.Ok(.())
 			}

@@ -124,13 +124,19 @@ pub fun IsFiniteF64(v: F64) -> Bool {
 /// Converts a finite IEEE-754 `F64` to its exact 64-bit representation without pointer casts.
 @NoGC
 pub fun F64ToBits(v: F64) -> U64 {
-	if v == 0.0 { return if 1.0 / v < 0.0 { 0x8000000000000000u64 } else { 0u64 } }
+	if v == 0.0 {
+		return if 1.0 / v < 0.0 {
+			0x8000000000000000u64
+		} else {
+			0u64
+		}
+	}
 	let sign: U64 = if v < 0.0 { 0x8000000000000000u64 } else { 0u64 }
 	var x = if v < 0.0 { -v } else { v }
 	if x < DBL_MIN_NORMAL {
 		// Subnormal: multiply by 2^1074 in exact power-of-two stages to yield an integer in [1, 2^52 - 1].
 		let scaled = x * P2_512 * P2_512 * P2_50
-		return sign | scaled as I64 as U64
+		return sign | (scaled as I64 as U64)
 	}
 	var exp: I64 = 0
 	if x >= 1.0 {
@@ -222,18 +228,20 @@ pub fun F64ToBits(v: F64) -> U64 {
 	}
 	let biasedExp = (exp + 1023) as U64
 	let mant = ((x - 1.0) * P2_52) as I64 as U64
-	sign | biasedExp << 52u64 | mant
+	sign | (biasedExp << 52u64) | mant
 }
 
 /// Converts a 64-bit IEEE-754 bit pattern back to `F64`, rejecting NaN and Inf.
 pub fun BitsToF64(bits: U64) -> F64 ! ReplayError {
-	let neg = bits >> 63u64 != 0u64
-	let biasedExp = (bits >> 52u64 & 0x7FFu64) as I64
+	let neg = (bits >> 63u64) != 0u64
+	let biasedExp = ((bits >> 52u64) & 0x7FFu64) as I64
 	let mant = bits & 0x000FFFFFFFFFFFFFu64
 	if biasedExp == 0x7FF {
 		return .Err(ReplayError.New(.Corrupt, "non-finite IEEE-754 float (NaN or Inf)"))
 	}
-	if biasedExp == 0 && mant == 0u64 { return .Ok(if neg { -0.0 } else { 0.0 }) }
+	if biasedExp == 0 && mant == 0u64 {
+		return .Ok(if neg { -0.0 } else { 0.0 })
+	}
 	if biasedExp == 0 {
 		let v = mant as I64 as F64 * PN2_50 * PN2_512 * PN2_512
 		return .Ok(if neg { -v } else { v })
@@ -329,14 +337,14 @@ pub fun BitsToF64(bits: U64) -> F64 ! ReplayError {
 
 pub fun PutU16LE(dst: List[U8], v: U16) {
 	dst.Push((v & 0xFFu16) as U8)
-	dst.Push((v >> 8u16 & 0xFFu16) as U8)
+	dst.Push(((v >> 8u16) & 0xFFu16) as U8)
 }
 
 pub fun PutU32LE(dst: List[U8], v: U32) {
 	dst.Push((v & 0xFFu32) as U8)
-	dst.Push((v >> 8u32 & 0xFFu32) as U8)
-	dst.Push((v >> 16u32 & 0xFFu32) as U8)
-	dst.Push((v >> 24u32 & 0xFFu32) as U8)
+	dst.Push(((v >> 8u32) & 0xFFu32) as U8)
+	dst.Push(((v >> 16u32) & 0xFFu32) as U8)
+	dst.Push(((v >> 24u32) & 0xFFu32) as U8)
 }
 
 pub fun PutU64LE(dst: List[U8], v: U64) {
@@ -357,7 +365,8 @@ pub fun PutF64LE(dst: List[U8], v: F64) {
 }
 
 pub fun ReadU32LEAt(data: Slice[U8], pos: I64) -> U32 {
-	data[pos] as U32 | data[pos + 1] as U32 << 8u32 | data[pos + 2] as U32 << 16u32 | data[pos + 3] as U32 << 24u32
+	(data[pos] as U32) | ((data[pos + 1] as U32) << 8u32) | ((data[pos + 2] as U32) << 16u32) |
+		((data[pos + 3] as U32) << 24u32)
 }
 
 pub struct BufReader {
@@ -389,7 +398,7 @@ def BufReader {
 			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading U16"))
 		}
 		let p = self.pos
-		let v = self.data[p] as U16 | self.data[p + 1] as U16 << 8u16
+		let v = (self.data[p] as U16) | ((self.data[p + 1] as U16) << 8u16)
 		self.pos += 2
 		.Ok(v)
 	}
@@ -406,7 +415,7 @@ def BufReader {
 	pub fun ReadU64LE(var self) -> U64 ! ReplayError {
 		let lo = try self.ReadU32LE()
 		let hi = try self.ReadU32LE()
-		.Ok(lo as U64 | hi as U64 << 32u64)
+		.Ok((lo as U64) | ((hi as U64) << 32u64))
 	}
 
 	pub fun ReadI32LE(var self) -> I32 ! ReplayError {

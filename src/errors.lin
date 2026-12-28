@@ -56,7 +56,9 @@ def ReplayError {
 
 	/// Formats the error as `"replay: <Kind>: <message>"`.
 	pub fun ToString(self) -> String {
-		if self.message.Len() == 0 { return "replay: " + self.kind.ToString() }
+		if self.message.Len() == 0 {
+			return "replay: " + self.kind.ToString()
+		}
 		"replay: " + self.kind.ToString() + ": " + self.message
 	}
 }

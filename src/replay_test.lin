@@ -9,16 +9,16 @@ fun PatchCrc32(buf: List[U8]) {
 	let payloadEnd = n - TRAILER_LEN
 	let crc = hash.Crc32(buf.AsSlice()[0..payloadEnd])
 	buf[payloadEnd] = (crc & 0xFFu32) as U8
-	buf[payloadEnd + 1] = (crc >> 8u32 & 0xFFu32) as U8
-	buf[payloadEnd + 2] = (crc >> 16u32 & 0xFFu32) as U8
-	buf[payloadEnd + 3] = (crc >> 24u32 & 0xFFu32) as U8
+	buf[payloadEnd + 1] = ((crc >> 8u32) & 0xFFu32) as U8
+	buf[payloadEnd + 2] = ((crc >> 16u32) & 0xFFu32) as U8
+	buf[payloadEnd + 3] = ((crc >> 24u32) & 0xFFu32) as U8
 }
 
 fun WriteU32LEAt(buf: List[U8], off: I64, v: U32) {
 	buf[off] = (v & 0xFFu32) as U8
-	buf[off + 1] = (v >> 8u32 & 0xFFu32) as U8
-	buf[off + 2] = (v >> 16u32 & 0xFFu32) as U8
-	buf[off + 3] = (v >> 24u32 & 0xFFu32) as U8
+	buf[off + 1] = ((v >> 8u32) & 0xFFu32) as U8
+	buf[off + 2] = ((v >> 16u32) & 0xFFu32) as U8
+	buf[off + 3] = ((v >> 24u32) & 0xFFu32) as U8
 }
 
 fun WriteU64LEAt(buf: List[U8], off: I64, v: U64) {
@@ -191,7 +191,20 @@ fun MakeNegInfF64() -> F64 {
 }
 
 fun MakeAll12Events() -> List[input.InputEvent] {
-	let events: List[input.InputEvent] = [.KeyDown(input.KEY_SPACE), .KeyUp(-42), .MouseMove(123.75, -0.0), .MouseDown(input.MOUSE_LEFT), .MouseUp(input.MOUSE_RIGHT), .MouseWheel(-1.5, 2.25), .TouchStart(9007199254740993, 640.125, 360.875), .TouchMove(9007199254740993, 641.5, 359.25), .TouchEnd(9007199254740993), .PadButtonDown(0, input.PAD_BUTTON_SOUTH), .PadButtonUp(3, input.PAD_BUTTON_DPAD_UP), .PadAxis(1, input.PAD_AXIS_LEFT_X, 0.73125)]
+	let events: List[input.InputEvent] = [
+		.KeyDown(input.KEY_SPACE),
+		.KeyUp(-42),
+		.MouseMove(123.75, -0.0),
+		.MouseDown(input.MOUSE_LEFT),
+		.MouseUp(input.MOUSE_RIGHT),
+		.MouseWheel(-1.5, 2.25),
+		.TouchStart(9007199254740993, 640.125, 360.875),
+		.TouchMove(9007199254740993, 641.5, 359.25),
+		.TouchEnd(9007199254740993),
+		.PadButtonDown(0, input.PAD_BUTTON_SOUTH),
+		.PadButtonUp(3, input.PAD_BUTTON_DPAD_UP),
+		.PadAxis(1, input.PAD_AXIS_LEFT_X, 0.73125),
+	]
 	events
 }
 
@@ -207,7 +220,11 @@ fun CloneBytes(s: Slice[U8]) -> List[U8] {
 
 @Test
 fun TestF64BitsExactPatternsAndRoundTrip(t: ^testing.Test) {
-	let patterns: List[U64] = [0x0000000000000000u64, 0x8000000000000000u64, 0x3FF0000000000000u64, 0xBFF0000000000000u64, 0x3FE0000000000000u64, 0x4030AAAAAAAAAAABu64, 0x0000000000000001u64, 0x8000000000000001u64, 0x000FFFFFFFFFFFFFu64, 0x0010000000000000u64, 0x7FEFFFFFFFFFFFFFu64, 0xFFEFFFFFFFFFFFFFu64]
+	let patterns: List[U64] = [
+		0x0000000000000000u64, 0x8000000000000000u64, 0x3FF0000000000000u64, 0xBFF0000000000000u64,
+		0x3FE0000000000000u64, 0x4030AAAAAAAAAAABu64, 0x0000000000000001u64, 0x8000000000000001u64,
+		0x000FFFFFFFFFFFFFu64, 0x0010000000000000u64, 0x7FEFFFFFFFFFFFFFu64, 0xFFEFFFFFFFFFFFFFu64,
+	]
 	// +0.0
 	// -0.0
 	// 1.0
@@ -235,7 +252,9 @@ fun TestF64BitsExactPatternsAndRoundTrip(t: ^testing.Test) {
 		i += 1
 	}
 	// Reject NaN and +/-Inf bit patterns.
-	let badBits: List[U64] = [0x7FF0000000000000u64, 0xFFF0000000000000u64, 0x7FF8000000000000u64, 0x7FF0000000000001u64]
+	let badBits: List[U64] = [
+		0x7FF0000000000000u64, 0xFFF0000000000000u64, 0x7FF8000000000000u64, 0x7FF0000000000001u64,
+	]
 	i = 0
 	for i < badBits.Len() {
 		match BitsToF64(badBits[i]) {
@@ -385,10 +404,24 @@ fun TestInputStateEndToEndReplayAndHashMismatch(t: ^testing.Test) {
 	let live = input.InputState.New(m)
 	let rec = ReplayRecorder.New(2026u64)
 
-	let f0: List[input.InputEvent] = [.KeyDown(input.KEY_SPACE), .MouseMove(10.5, 20.25), .MouseWheel(0.0, 2.0)]
-	let f1: List[input.InputEvent] = [.KeyDown(input.KEY_SPACE), .KeyDown(input.KEY_D), .PadAxis(0, input.PAD_AXIS_LEFT_X, 0.5)]
-	let f2: List[input.InputEvent] = [.KeyUp(input.KEY_SPACE), .PadButtonDown(0, input.PAD_BUTTON_SOUTH), .TouchStart(1, 50.0, 60.0)]
-	let f3: List[input.InputEvent] = [.TouchEnd(1), .KeyUp(input.KEY_D), .PadButtonUp(0, input.PAD_BUTTON_SOUTH)]
+	let f0: List[input.InputEvent] = [
+		.KeyDown(input.KEY_SPACE), .MouseMove(10.5, 20.25), .MouseWheel(0.0, 2.0),
+	]
+	let f1: List[input.InputEvent] = [
+		.KeyDown(input.KEY_SPACE),
+		.KeyDown(input.KEY_D),
+		.PadAxis(0, input.PAD_AXIS_LEFT_X, 0.5),
+	]
+	let f2: List[input.InputEvent] = [
+		.KeyUp(input.KEY_SPACE),
+		.PadButtonDown(0, input.PAD_BUTTON_SOUTH),
+		.TouchStart(1, 50.0, 60.0),
+	]
+	let f3: List[input.InputEvent] = [
+		.TouchEnd(1),
+		.KeyUp(input.KEY_D),
+		.PadButtonUp(0, input.PAD_BUTTON_SOUTH),
+	]
 	let frames: List[List[input.InputEvent]] = [f0, f1, f2, f3]
 	let hashes: List[U64] = []
 
@@ -538,7 +571,9 @@ fun TestAdversarialCorruptTruncationAndHeader(t: ^testing.Test) {
 	ExpectDecodeErr(t, badTag.AsSlice(), limits, .Corrupt, "unknown event tag")
 
 	// 8. Non-finite dtMs (NaN, +Inf) and negative dtMs (-1.0) in wire format with valid CRC -> Corrupt.
-	let badDtBits: List[U64] = [0x7FF8000000000000u64, 0x7FF0000000000000u64, 0xFFF0000000000000u64, F64ToBits(-1.0)]
+	let badDtBits: List[U64] = [
+		0x7FF8000000000000u64, 0x7FF0000000000000u64, 0xFFF0000000000000u64, F64ToBits(-1.0),
+	]
 	i = 0
 	for i < badDtBits.Len() {
 		let badDt = CloneBytes(valid.AsSlice())
@@ -575,7 +610,13 @@ fun TestAdversarialLimitsPreAllocAndInvalidInputs(t: ^testing.Test) {
 	PutU32LE(forgedFrames, 0u32)
 	PatchCrc32(forgedFrames)
 	ExpectDecodeErr(t, forgedFrames.AsSlice(), limits, .Truncated, "forged frameCount > remaining")
-	ExpectDecodeErr(t, forgedFrames.AsSlice(), ReplayLimits{ maxFrames: 100 }, .LimitExceeded, "forged frameCount > maxFrames")
+	ExpectDecodeErr(
+		t,
+		forgedFrames.AsSlice(),
+		ReplayLimits{ maxFrames: 100 },
+		.LimitExceeded,
+		"forged frameCount > maxFrames",
+	)
 
 	// Forged valid-CRC 1-frame stream claiming 60,000 events must fail without pre-allocating 60k events.
 	let forgedEvs: List[U8] = [REPLAY_MAGIC_0, REPLAY_MAGIC_1, REPLAY_MAGIC_2, REPLAY_MAGIC_3]
@@ -588,7 +629,13 @@ fun TestAdversarialLimitsPreAllocAndInvalidInputs(t: ^testing.Test) {
 	PutU32LE(forgedEvs, 0u32)
 	PatchCrc32(forgedEvs)
 	ExpectDecodeErr(t, forgedEvs.AsSlice(), limits, .Truncated, "forged eventCount > remaining")
-	ExpectDecodeErr(t, forgedEvs.AsSlice(), ReplayLimits{ maxEventsPerFrame: 10 }, .LimitExceeded, "forged eventCount > maxEventsPerFrame")
+	ExpectDecodeErr(
+		t,
+		forgedEvs.AsSlice(),
+		ReplayLimits{ maxEventsPerFrame: 10 },
+		.LimitExceeded,
+		"forged eventCount > maxEventsPerFrame",
+	)
 
 	// Real encoded limits on decode and encode.
 	let rec = ReplayRecorder.New(1u64)
@@ -604,7 +651,13 @@ fun TestAdversarialLimitsPreAllocAndInvalidInputs(t: ^testing.Test) {
 	}
 	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxBytes: 30 }, .LimitExceeded, "decode maxBytes")
 	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxFrames: 1 }, .LimitExceeded, "decode maxFrames")
-	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxEventsPerFrame: 1 }, .LimitExceeded, "decode maxEventsPerFrame")
+	ExpectDecodeErr(
+		t,
+		bytes.AsSlice(),
+		ReplayLimits{ maxEventsPerFrame: 1 },
+		.LimitExceeded,
+		"decode maxEventsPerFrame",
+	)
 	ExpectDecodeErr(t, bytes.AsSlice(), ReplayLimits{ maxTotalEvents: 3 }, .LimitExceeded, "decode maxTotalEvents")
 	ExpectEncodeErr(t, snap, ReplayLimits{ maxBytes: 30 }, .LimitExceeded, "encode maxBytes")
 	ExpectEncodeErr(t, snap, ReplayLimits{ maxFrames: 1 }, .LimitExceeded, "encode maxFrames")
@@ -624,7 +677,10 @@ fun TestAdversarialLimitsPreAllocAndInvalidInputs(t: ^testing.Test) {
 		ExpectEncodeErr(t, d, limits, .InvalidData, "invalid dtMs " + i.ToString())
 		i += 1
 	}
-	let badEvs: List[input.InputEvent] = [.MouseMove(nan, 0.0), .MouseWheel(0.0, pinf), .TouchStart(1, ninf, 0.0), .TouchMove(1, 0.0, nan), .PadAxis(0, 0, pinf)]
+	let badEvs: List[input.InputEvent] = [
+		.MouseMove(nan, 0.0), .MouseWheel(0.0, pinf), .TouchStart(1, ninf, 0.0),
+		.TouchMove(1, 0.0, nan), .PadAxis(0, 0, pinf),
+	]
 	i = 0
 	for i < badEvs.Len() {
 		let d = ReplayData{ seed: 0u64; frames: [ReplayFrame.New(16.0, [badEvs[i]])] }
@@ -640,7 +696,21 @@ fun BuildStressReplay(t: ^testing.Test, frameCount: I64) -> struct(List[U8], U64
 	var lastHash: U64 = 0u64
 	var f: I64 = 0
 	for f < frameCount {
-		let evs: List[input.InputEvent] = [if f % 2 == 0 { .KeyDown(input.KEY_SPACE) } else { .KeyUp(input.KEY_SPACE) }, .MouseMove((f % 1920) as F64, (f % 1080) as F64), .MouseWheel(0.0, if f % 3 == 0 { 1.0 } else { -0.5 }), .PadAxis(0, input.PAD_AXIS_LEFT_X, ((f % 200) as F64 - 100.0) / 100.0), if f % 4 == 0 { .TouchStart(f, 1.0, 2.0) } else { .TouchEnd(f - 1) }]
+		let evs: List[input.InputEvent] = [
+			if f % 2 == 0 {
+				.KeyDown(input.KEY_SPACE)
+			} else {
+				.KeyUp(input.KEY_SPACE)
+			},
+			.MouseMove((f % 1920) as F64, (f % 1080) as F64),
+			.MouseWheel(0.0, if f % 3 == 0 { 1.0 } else { -0.5 }),
+			.PadAxis(0, input.PAD_AXIS_LEFT_X, ((f % 200) as F64 - 100.0) / 100.0),
+			if f % 4 == 0 {
+				.TouchStart(f, 1.0, 2.0)
+			} else {
+				.TouchEnd(f - 1)
+			},
+		]
 		var ei: I64 = 0
 		for ei < evs.Len() {
 			s.Feed(evs[ei])

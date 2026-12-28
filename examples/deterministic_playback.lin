@@ -76,7 +76,17 @@ pub fun Main() -> I64 {
 	let recorder = replay.ReplayRecorder.New(20261224u64)
 
 	// Scripted 6-frame input sequence (16.666 ms fixed step).
-	let script: List[List[input.InputEvent]] = [[.KeyDown(input.KEY_D)], [.KeyDown(input.KEY_SPACE)], [.PadButtonDown(0, input.PAD_BUTTON_SOUTH)], [.KeyUp(input.KEY_SPACE)], [.KeyUp(input.KEY_D), .KeyDown(input.KEY_A)], [.PadButtonUp(0, input.PAD_BUTTON_SOUTH), .KeyUp(input.KEY_A)]]
+	let script: List[List[input.InputEvent]] = [
+		[.KeyDown(input.KEY_D)],
+		[.KeyDown(input.KEY_SPACE)],
+		[.PadButtonDown(0, input.PAD_BUTTON_SOUTH)],
+		[.KeyUp(input.KEY_SPACE)],
+		[.KeyUp(input.KEY_D), .KeyDown(input.KEY_A)],
+		[
+			.PadButtonUp(0, input.PAD_BUTTON_SOUTH),
+			.KeyUp(input.KEY_A),
+		],
+	]
 
 	var pos = PlayerPos{ x: 0; y: 0 }
 	var fi: I64 = 0
