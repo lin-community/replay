@@ -1,5 +1,7 @@
 # replay
 
+[English](README.md) | 简体中文
+
 基于 [`lin-community/input`](https://github.com/lin-community/input) 构建的纯 [Lin](https://github.com/linlang-dev/lin) 确定性 `"LREP"` 帧输入二进制录制与回放库。
 
 不依赖 `std.net`、`std.fs`、`std.time`、FFI 或 `unsafe`，可直接面向 Native、`wasm32` 和 `js` 编译。
@@ -7,7 +9,7 @@
 ## 核心特性
 
 - **确定性 `"LREP"` v1 二进制格式**：采用小端字节序，与 `"LINA"` / `"LVEC"` 保持一致；包含 `"LREP"` 魔数、`U16` 版本号、`U64` 随机种子、`U32` 帧数、每帧 `dtMs`、可选 `U64` 状态校验哈希、与 `input.InputEvent` 完全对齐的 12 种输入事件，以及尾部 IEEE 802.3 CRC-32（`std.hash.Crc32`）。
-- **安全且无损的 IEEE-754 编码**：无需指针强转，所有有限 `F64`（包括 `-0.0`、次正规数、`DBL_MIN`、`DBL_MAX`）均可逐位无损往返；编码与解码双端均拒收 `NaN`、`+Inf`、`-Inf` 及负数 `dtMs`。
+- **严格且无损的 IEEE-754 编码**：通过 `BitCast`（`F64ToBits`/`BitsToF64`）与 `core.mem` 非对齐小端读取实现所有有限 `F64`（包括 `-0.0`、次正规数、`DBL_MIN`、`DBL_MAX`）逐位无损往返；编码与解码双端均拒收 `NaN`、`+Inf`、`-Inf` 及负数 `dtMs`。
 - **预分配上限防护**：强制校验 `maxBytes`、`maxFrames`、`maxEventsPerFrame`、`maxTotalEvents`，并在预分配数组前先校验剩余负载字节下界，即使攻击者伪造了合法 CRC32 的超大计数头也无法触发 OOM。
 - **完整性与损坏拒收**：精确识别并拒绝错误魔数、不支持版本、CRC32 失配、任意字节位置截断、CRC 尾部前的多余脏数据、未知帧标志位、未知事件 tag 以及非有限/负浮点数。
 - **整数/定点状态校验**：内置零 GC 的 64 位 FNV-1a `StateHasher`，优先对整数与定点数状态做摘要以避免跨平台 libm 末位舍入差异；回放状态偏离时返回 `StateHashMismatch`。
@@ -32,10 +34,10 @@
 
 ```toml
 [dependencies]
-"lin-community/replay" = ">=0.1.0"
+"lin-community/replay" = "0.1.3"
 ```
 
-依赖 `"lin-community/input" = ">=0.1.0"`，要求 Lin `>=0.20.0`。
+依赖 `"lin-community/input" = ">=0.1.0"`，要求 Lin `>=0.22.0`。
 
 ## 快速上手
 
@@ -94,7 +96,7 @@ match player.StepAndFeed(sim) {
 
 ## 性能基准
 
-在 `Lin 0.20.2`（`aarch64-macos`，`warmup=50ms`）上执行 `lin bench . --samples 5 --time 200ms` 实测结果：
+历史基线，在 `Lin 0.20.2`（`aarch64-macos`，`warmup=50ms`）上执行 `lin bench . --samples 5 --time 200ms` 实测（早于 `0.1.3` 的 `BitCast` 与非对齐小端编解码优化）：
 
 | 基准项 | 中位数 | 波动 +/- | 均值 | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |

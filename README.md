@@ -1,5 +1,7 @@
 # replay
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-[Lin](https://github.com/linlang-dev/lin) deterministic `"LREP"` binary frame-input recorder and replayer built on [`lin-community/input`](https://github.com/lin-community/input).
 
 No `std.net`, `std.fs`, `std.time`, FFI, or `unsafe` — compiles cleanly for Native, `wasm32`, and `js`.
@@ -7,7 +9,7 @@ No `std.net`, `std.fs`, `std.time`, FFI, or `unsafe` — compiles cleanly for Na
 ## Features
 
 - **Deterministic `"LREP"` v1 Wire Format**: little-endian binary stream aligned with `"LINA"` and `"LVEC"`, featuring `"LREP"` magic, `U16` version, `U64` PRNG seed, `U32` frame count, per-frame `dtMs`, optional `U64` state hash, verbatim `input.InputEvent` list (all 12 variants), and a trailing IEEE 802.3 CRC-32 (`std.hash.Crc32`).
-- **Strict Safe IEEE-754 Encoding**: finite `F64` values (including `-0.0`, subnormals, `DBL_MIN`, and `DBL_MAX`) round-trip bit-identically using pure safe arithmetic without pointer casts; `NaN`, `+Inf`, `-Inf`, and negative `dtMs` are rejected on both encode and decode.
+- **Strict IEEE-754 Encoding**: finite `F64` values (including `-0.0`, subnormals, `DBL_MIN`, and `DBL_MAX`) round-trip bit-identically via `BitCast` (`F64ToBits`/`BitsToF64`) and `core.mem` unaligned little-endian reads; `NaN`, `+Inf`, `-Inf`, and negative `dtMs` are rejected on both encode and decode.
 - **Defense-in-Depth Pre-Allocation Limits**: enforces `maxBytes`, `maxFrames`, `maxEventsPerFrame`, `maxTotalEvents`, plus remaining-payload lower-bound checks *before* pre-allocating lists so even forged valid-CRC headers cannot trigger OOM.
 - **Corruption & Tamper Detection**: rejects bad magic, unsupported versions, CRC-32 mismatches, truncation at any byte offset, trailing garbage before the CRC trailer, unknown frame flags, unknown event tags, and non-finite/negative floats.
 - **State Hash Verification**: ships a zero-GC FNV-1a 64-bit `StateHasher` for integer and fixed-point simulation state (avoiding cross-platform libm rounding drift) and reports `StateHashMismatch` when a replayed frame diverges.
@@ -32,10 +34,10 @@ No `std.net`, `std.fs`, `std.time`, FFI, or `unsafe` — compiles cleanly for Na
 
 ```toml
 [dependencies]
-"lin-community/replay" = ">=0.1.0"
+"lin-community/replay" = "0.1.3"
 ```
 
-Depends on `"lin-community/input" = ">=0.1.0"`. Requires Lin `>=0.20.0`.
+Depends on `"lin-community/input" = ">=0.1.0"`. Requires Lin `>=0.22.0`.
 
 ## Quick Start
 
@@ -94,7 +96,7 @@ match player.StepAndFeed(sim) {
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 200ms` on `Lin 0.20.2` (`aarch64-macos`, `warmup=50ms`):
+Historical baseline measured with `lin bench . --samples 5 --time 200ms` on `Lin 0.20.2` (`aarch64-macos`, `warmup=50ms`), prior to the `0.1.3` `BitCast` and unaligned LE codec optimizations:
 
 | Benchmark | Median | +/- | Mean | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
