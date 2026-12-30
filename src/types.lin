@@ -14,39 +14,50 @@ pub struct StateHasher {
 
 def StateHasher {
 	/// Creates a new `StateHasher` seeded with the FNV-1a 64-bit offset basis.
+	@Inline
 	@NoGC
 	pub fun New() -> StateHasher {
 		StateHasher{ state: FNV1A_OFFSET_BASIS }
 	}
 
 	/// Resets the hasher back to its initial offset basis.
+	@Inline
 	@NoGC
 	pub fun Reset(var self) {
 		self.state = FNV1A_OFFSET_BASIS
 	}
 
 	/// Absorbs a single byte into the hash state.
+	@Inline
 	@NoGC
 	pub fun WriteU8(var self, v: U8) {
 		self.state = (self.state ^ (v as U64)) * FNV1A_PRIME
 	}
 
 	/// Absorbs a boolean value (`0` or `1`) into the hash state.
+	@Inline
 	@NoGC
 	pub fun WriteBool(var self, v: Bool) {
-		self.WriteU8(if v { 1u8 } else { 0u8 })
+		let b: U64 = if v { 1u64 } else { 0u64 }
+		self.state = (self.state ^ b) * FNV1A_PRIME
 	}
 
 	/// Absorbs a 32-bit unsigned integer in little-endian byte order.
 	@NoGC
 	pub fun WriteU32(var self, v: U32) {
-		self.WriteU8((v & 0xFFu32) as U8)
-		self.WriteU8(((v >> 8u32) & 0xFFu32) as U8)
-		self.WriteU8(((v >> 16u32) & 0xFFu32) as U8)
-		self.WriteU8(((v >> 24u32) & 0xFFu32) as U8)
+		var h = self.state
+		var x = v
+		var i: I64 = 0
+		for i < 4 {
+			h = (h ^ ((x & 0xFFu32) as U64)) * FNV1A_PRIME
+			x = x >> 8u32
+			i += 1
+		}
+		self.state = h
 	}
 
 	/// Absorbs a 32-bit signed integer in little-endian two's-complement order.
+	@Inline
 	@NoGC
 	pub fun WriteI32(var self, v: I32) {
 		self.WriteU32(v as I64 as U32)
@@ -55,23 +66,33 @@ def StateHasher {
 	/// Absorbs a 64-bit unsigned integer in little-endian byte order.
 	@NoGC
 	pub fun WriteU64(var self, v: U64) {
-		self.WriteU32((v & 0xFFFFFFFFu64) as U32)
-		self.WriteU32((v >> 32u64) as U32)
+		var h = self.state
+		var x = v
+		var i: I64 = 0
+		for i < 8 {
+			h = (h ^ (x & 0xFFu64)) * FNV1A_PRIME
+			x = x >> 8u64
+			i += 1
+		}
+		self.state = h
 	}
 
 	/// Absorbs a 64-bit signed integer in little-endian two's-complement order.
+	@Inline
 	@NoGC
 	pub fun WriteI64(var self, v: I64) {
 		self.WriteU64(v as U64)
 	}
 
 	/// Absorbs a fixed-point integer quantity in little-endian order.
+	@Inline
 	@NoGC
 	pub fun WriteFixed(var self, scaledValue: I64) {
-		self.WriteI64(scaledValue)
+		self.WriteU64(scaledValue as U64)
 	}
 
 	/// Returns the finalized 64-bit FNV-1a digest.
+	@Inline
 	@NoGC
 	pub fun Finish(self) -> U64 {
 		self.state

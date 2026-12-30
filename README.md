@@ -9,7 +9,7 @@ No `std.net`, `std.fs`, `std.time`, FFI, or `unsafe` — compiles cleanly for Na
 ## Features
 
 - **Deterministic `"LREP"` v1 Wire Format**: little-endian binary stream aligned with `"LINA"` and `"LVEC"`, featuring `"LREP"` magic, `U16` version, `U64` PRNG seed, `U32` frame count, per-frame `dtMs`, optional `U64` state hash, verbatim `input.InputEvent` list (all 12 variants), and a trailing IEEE 802.3 CRC-32 (`std.hash.Crc32`).
-- **Strict IEEE-754 Encoding**: finite `F64` values (including `-0.0`, subnormals, `DBL_MIN`, and `DBL_MAX`) round-trip bit-identically via `BitCast` (`F64ToBits`/`BitsToF64`) and `core.mem` unaligned little-endian reads; `NaN`, `+Inf`, `-Inf`, and negative `dtMs` are rejected on both encode and decode.
+- **Strict IEEE-754 Encoding**: finite `F64` values (including `-0.0`, subnormals, `DBL_MIN`, and `DBL_MAX`) round-trip bit-identically via safe `F64.ToBits()`/`F64.FromBits()` (`F64ToBits`/`BitsToF64`) and portable little-endian reads (`0 unsafe`); `NaN`, `+Inf`, `-Inf`, and negative `dtMs` are rejected on both encode and decode.
 - **Defense-in-Depth Pre-Allocation Limits**: enforces `maxBytes`, `maxFrames`, `maxEventsPerFrame`, `maxTotalEvents`, plus remaining-payload lower-bound checks *before* pre-allocating lists so even forged valid-CRC headers cannot trigger OOM.
 - **Corruption & Tamper Detection**: rejects bad magic, unsupported versions, CRC-32 mismatches, truncation at any byte offset, trailing garbage before the CRC trailer, unknown frame flags, unknown event tags, and non-finite/negative floats.
 - **State Hash Verification**: ships a zero-GC FNV-1a 64-bit `StateHasher` for integer and fixed-point simulation state (avoiding cross-platform libm rounding drift) and reports `StateHashMismatch` when a replayed frame diverges.
@@ -34,10 +34,10 @@ No `std.net`, `std.fs`, `std.time`, FFI, or `unsafe` — compiles cleanly for Na
 
 ```toml
 [dependencies]
-"lin-community/replay" = "0.1.3"
+"lin-community/replay" = "^0.1.4"
 ```
 
-Depends on `"lin-community/input" = ">=0.1.0"`. Requires Lin `>=0.22.0`.
+Depends on `"lin-community/input" = ">=0.1.0"`. Requires Lin `>=0.22.0-rc.1`.
 
 ## Quick Start
 
@@ -94,18 +94,16 @@ match player.StepAndFeed(sim) {
 - **Recording**: `ReplayRecorder` (`New`, `NewWithLimits`, `Seed`, `FrameCount`, `TotalEvents`, `RecordEvent`, `CommitFrame`, `CommitFrameWithHash`, `RecordFrame`, `RecordFrameWithHash`, `Reset`, `Finish`, `Encode`).
 - **Playback**: `ReplayPlayer` (`New`, `FromBytes`, `FromBytesWithLimits`, `Seed`, `FrameCount`, `Cursor`, `Remaining`, `IsDone`, `Reset`, `PeekFrame`, `NextFrame`, `StepAndFeed`, `VerifyStateHash`, `VerifyLastFrameHash`).
 
-## Performance Baselines
+## Performance Benchmarks
 
-Historical baseline measured with `lin bench . --samples 5 --time 200ms` on `Lin 0.20.2` (`aarch64-macos`, `warmup=50ms`), prior to the `0.1.3` `BitCast` and unaligned LE codec optimizations:
+Measured on Apple Silicon (`aarch64-macos`) with official `Lin 0.22.0-rc.1` (`lin bench --opt speed --samples 5 --time 200ms .`):
 
-| Benchmark | Median | +/- | Mean | B/op | allocs/op |
+| Benchmark | `0.1.3` | `0.1.4` (`0 unsafe`) | Speedup | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchEncode1000Frames` | 46.6 ms | 14.7% | 46.3 ms | 75.3 KB | 2 |
-| `BenchDecode1000Frames` | 55.3 ms | 83.8% | 75.2 ms | 203.2 KB | 2002 |
-| `BenchReplayStep1000Frames` | 1.0 ms | 27.8% | 1.1 ms | 15.9 KB | 40 |
-| `BenchStateHasher10k` | 2.9 ms | 74.2% | 4.0 ms | 0 B | 0 |
-
-Note: on `Lin 0.20.2`, roughly 34 ms of the ~46 ms encode and ~55 ms decode times for the ~75 KB benchmark payload is spent inside `std.hash.Crc32` (table lookup overhead in `hash_core.lin` compared with `0.5 ms` for `std.hash.Fnv1a64` on the same buffer).
+| `BenchEncode1000Frames` | `1.1 ms` | `773.2 us` | `1.42x` | `75.3 KB` | `2` |
+| `BenchDecode1000Frames` | `1.1 ms` | `955.9 us` | `1.15x` | `203.2 KB` | `2002` |
+| `BenchReplayStep1000Frames` | `171.9 us` | `176.3 us` | `0.98x` | `15.9 KB` | `40` |
+| `BenchStateHasher10k` | `259.4 us` | `183.2 us` | `1.42x` | `0 B` | `0` |
 
 ## Known Limitations
 

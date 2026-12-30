@@ -772,6 +772,7 @@ fun TestDeterministicStress2000Frames(t: ^testing.Test) {
 	}
 }
 
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentDecodeAndReplayRace(t: ^testing.Test) {
 	let built = BuildStressReplay(t, 300)

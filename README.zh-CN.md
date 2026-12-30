@@ -9,7 +9,7 @@
 ## 核心特性
 
 - **确定性 `"LREP"` v1 二进制格式**：采用小端字节序，与 `"LINA"` / `"LVEC"` 保持一致；包含 `"LREP"` 魔数、`U16` 版本号、`U64` 随机种子、`U32` 帧数、每帧 `dtMs`、可选 `U64` 状态校验哈希、与 `input.InputEvent` 完全对齐的 12 种输入事件，以及尾部 IEEE 802.3 CRC-32（`std.hash.Crc32`）。
-- **严格且无损的 IEEE-754 编码**：通过 `BitCast`（`F64ToBits`/`BitsToF64`）与 `core.mem` 非对齐小端读取实现所有有限 `F64`（包括 `-0.0`、次正规数、`DBL_MIN`、`DBL_MAX`）逐位无损往返；编码与解码双端均拒收 `NaN`、`+Inf`、`-Inf` 及负数 `dtMs`。
+- **严格且无损的 IEEE-754 编码**：通过安全内置的 `F64.ToBits()`/`F64.FromBits()`（`F64ToBits`/`BitsToF64`）与可移植小端字节读取实现所有有限 `F64`（包括 `-0.0`、次正规数、`DBL_MIN`、`DBL_MAX`）逐位无损往返（`0 unsafe`）；编码与解码双端均拒收 `NaN`、`+Inf`、`-Inf` 及负数 `dtMs`。
 - **预分配上限防护**：强制校验 `maxBytes`、`maxFrames`、`maxEventsPerFrame`、`maxTotalEvents`，并在预分配数组前先校验剩余负载字节下界，即使攻击者伪造了合法 CRC32 的超大计数头也无法触发 OOM。
 - **完整性与损坏拒收**：精确识别并拒绝错误魔数、不支持版本、CRC32 失配、任意字节位置截断、CRC 尾部前的多余脏数据、未知帧标志位、未知事件 tag 以及非有限/负浮点数。
 - **整数/定点状态校验**：内置零 GC 的 64 位 FNV-1a `StateHasher`，优先对整数与定点数状态做摘要以避免跨平台 libm 末位舍入差异；回放状态偏离时返回 `StateHashMismatch`。
@@ -34,10 +34,10 @@
 
 ```toml
 [dependencies]
-"lin-community/replay" = "0.1.3"
+"lin-community/replay" = "^0.1.4"
 ```
 
-依赖 `"lin-community/input" = ">=0.1.0"`，要求 Lin `>=0.22.0`。
+依赖 `"lin-community/input" = ">=0.1.0"`，要求 Lin `>=0.22.0-rc.1`。
 
 ## 快速上手
 
@@ -96,16 +96,14 @@ match player.StepAndFeed(sim) {
 
 ## 性能基准
 
-历史基线，在 `Lin 0.20.2`（`aarch64-macos`，`warmup=50ms`）上执行 `lin bench . --samples 5 --time 200ms` 实测（早于 `0.1.3` 的 `BitCast` 与非对齐小端编解码优化）：
+实测环境：Apple Silicon（`aarch64-macos`），官方 `Lin 0.22.0-rc.1`（`lin bench --opt speed --samples 5 --time 200ms .`）：
 
-| 基准项 | 中位数 | 波动 +/- | 均值 | B/op | allocs/op |
+| 基准项 | `0.1.3` | `0.1.4`（`0 unsafe`） | 加速比 | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchEncode1000Frames` | 46.6 ms | 14.7% | 46.3 ms | 75.3 KB | 2 |
-| `BenchDecode1000Frames` | 55.3 ms | 83.8% | 75.2 ms | 203.2 KB | 2002 |
-| `BenchReplayStep1000Frames` | 1.0 ms | 27.8% | 1.1 ms | 15.9 KB | 40 |
-| `BenchStateHasher10k` | 2.9 ms | 74.2% | 4.0 ms | 0 B | 0 |
-
-说明：在 `Lin 0.20.2` 中，约 75 KB 负载下 `BenchEncode1000Frames`（~46 ms）与 `BenchDecode1000Frames`（~55 ms）有约 34 ms 消耗在 `std.hash.Crc32` 的查表开销上（同尺寸缓冲区 `std.hash.Fnv1a64` 仅需约 `0.5 ms`）。
+| `BenchEncode1000Frames` | `1.1 ms` | `773.2 us` | `1.42x` | `75.3 KB` | `2` |
+| `BenchDecode1000Frames` | `1.1 ms` | `955.9 us` | `1.15x` | `203.2 KB` | `2002` |
+| `BenchReplayStep1000Frames` | `171.9 us` | `176.3 us` | `0.98x` | `15.9 KB` | `40` |
+| `BenchStateHasher10k` | `259.4 us` | `183.2 us` | `1.42x` | `0 B` | `0` |
 
 ## 已知限制
 

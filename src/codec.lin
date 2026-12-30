@@ -1,6 +1,5 @@
 //! Pure safe LREP binary wire format codec, limits, and IEEE-754 F64 bit helpers.
 
-import core.mem
 import input
 
 /// Magic bytes prefixing every LREP v1 replay stream (`"LREP"`).
@@ -88,69 +87,83 @@ pub fun ValidateLimits(limits: ReplayLimits) -> Unit ! ReplayError {
 }
 
 /// Returns `true` when `v` is neither NaN nor infinite.
+@Inline
 @NoGC
 pub fun IsFiniteF64(v: F64) -> Bool {
 	v == v && v - v == 0.0
 }
 
 /// Converts a finite IEEE-754 `F64` to its exact 64-bit representation.
+@Inline
 @NoGC
 pub fun F64ToBits(v: F64) -> U64 {
-	// SAFETY: F64 and U64 are both 8-byte plain value types; BitCast preserves exact IEEE-754 bits.
-	unsafe mem.BitCast[U64, F64](v)
+	v.ToBits()
 }
 
 /// Converts a 64-bit IEEE-754 bit pattern back to `F64`, rejecting NaN and Inf.
+@Inline
 pub fun BitsToF64(bits: U64) -> F64 ! ReplayError {
 	let biasedExp = (bits >> 52u64) & 0x7FFu64
 	if biasedExp == 0x7FFu64 {
 		return .Err(ReplayError.New(.Corrupt, "non-finite IEEE-754 float (NaN or Inf)"))
 	}
-	// SAFETY: U64 and F64 are both 8-byte plain value types; NaN/Inf rejected above.
-	.Ok(unsafe mem.BitCast[F64, U64](bits))
+	.Ok(F64.FromBits(bits))
 }
 
+@Inline
 pub fun PutU16LE(dst: List[U8], v: U16) {
-	dst.Push((v & 0xFFu16) as U8)
-	dst.Push(((v >> 8u16) & 0xFFu16) as U8)
+	let buf: Array[U8, 2] = [(v & 0xFFu16) as U8, ((v >> 8u16) & 0xFFu16) as U8]
+	dst.AppendSlice(buf.AsSlice())
 }
 
+@Inline
 pub fun PutU32LE(dst: List[U8], v: U32) {
-	dst.Push((v & 0xFFu32) as U8)
-	dst.Push(((v >> 8u32) & 0xFFu32) as U8)
-	dst.Push(((v >> 16u32) & 0xFFu32) as U8)
-	dst.Push(((v >> 24u32) & 0xFFu32) as U8)
+	let buf: Array[U8, 4] = [
+		(v & 0xFFu32) as U8, ((v >> 8u32) & 0xFFu32) as U8, ((v >> 16u32) & 0xFFu32) as U8,
+		((v >> 24u32) & 0xFFu32) as U8,
+	]
+	dst.AppendSlice(buf.AsSlice())
 }
 
+@Inline
 pub fun PutU64LE(dst: List[U8], v: U64) {
-	PutU32LE(dst, (v & 0xFFFFFFFFu64) as U32)
-	PutU32LE(dst, (v >> 32u64) as U32)
+	let buf: Array[U8, 8] = [
+		(v & 0xFFu64) as U8, ((v >> 8u64) & 0xFFu64) as U8, ((v >> 16u64) & 0xFFu64) as U8,
+		((v >> 24u64) & 0xFFu64) as U8, ((v >> 32u64) & 0xFFu64) as U8,
+		((v >> 40u64) & 0xFFu64) as U8, ((v >> 48u64) & 0xFFu64) as U8,
+		((v >> 56u64) & 0xFFu64) as U8,
+	]
+	dst.AppendSlice(buf.AsSlice())
 }
 
+@Inline
 pub fun PutI32LE(dst: List[U8], v: I32) {
 	PutU32LE(dst, v as I64 as U32)
 }
 
+@Inline
 pub fun PutI64LE(dst: List[U8], v: I64) {
 	PutU64LE(dst, v as U64)
 }
 
+@Inline
 pub fun PutF64LE(dst: List[U8], v: F64) {
-	PutU64LE(dst, F64ToBits(v))
+	PutU64LE(dst, v.ToBits())
 }
 
+@Inline
+@NoGC
 pub fun ReadU32LEAt(data: Slice[U8], pos: I64) -> U32 {
-	if pos >= 0 && pos <= data.Len() && data.Len() - pos >= 4 {
-		// SAFETY: subtraction bound guarantees 4 readable bytes at `pos`.
-		return fixed (data) {
-			unsafe {
-				let p = data.AsPtr() as *U8
-				mem.ReadUnaligned[U32]((p + pos) as *U32)
-			}
-		}
-	}
 	(data[pos] as U32) | ((data[pos + 1] as U32) << 8u32) | ((data[pos + 2] as U32) << 16u32) |
 		((data[pos + 3] as U32) << 24u32)
+}
+
+@Inline
+@NoGC
+fun ReadU64LEAt(data: Slice[U8], pos: I64) -> U64 {
+	let lo = ReadU32LEAt(data, pos) as U64
+	let hi = ReadU32LEAt(data, pos + 4) as U64
+	lo | (hi << 32u64)
 }
 
 pub struct BufReader {
@@ -160,14 +173,18 @@ pub struct BufReader {
 }
 
 def BufReader {
+	@Inline
 	pub fun New(data: Slice[U8], start: I64, end: I64) -> BufReader {
 		BufReader{ data: data; pos: start; end: end }
 	}
 
+	@Inline
+	@NoGC
 	pub fun Remaining(self) -> I64 {
 		self.end - self.pos
 	}
 
+	@Inline
 	pub fun ReadU8(var self) -> U8 ! ReplayError {
 		if self.Remaining() < 1 {
 			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading U8"))
@@ -177,6 +194,7 @@ def BufReader {
 		.Ok(v)
 	}
 
+	@Inline
 	pub fun ReadU16LE(var self) -> U16 ! ReplayError {
 		if self.Remaining() < 2 {
 			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading U16"))
@@ -187,6 +205,7 @@ def BufReader {
 		.Ok(v)
 	}
 
+	@Inline
 	pub fun ReadU32LE(var self) -> U32 ! ReplayError {
 		if self.Remaining() < 4 {
 			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading U32"))
@@ -196,97 +215,139 @@ def BufReader {
 		.Ok(v)
 	}
 
+	@Inline
 	pub fun ReadU64LE(var self) -> U64 ! ReplayError {
 		if self.Remaining() < 8 {
 			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading U64"))
 		}
-		let pos = self.pos
-		self.pos = pos + 8
-		let data = self.data
-		// SAFETY: `self.Remaining() >= 8` guarantees 8 readable bytes at `pos`.
-		let v = fixed (data) {
-			unsafe {
-				let p = data.AsPtr() as *U8
-				mem.ReadUnaligned[U64]((p + pos) as *U64)
-			}
-		}
+		let v = ReadU64LEAt(self.data, self.pos)
+		self.pos += 8
 		.Ok(v)
 	}
 
+	@Inline
 	pub fun ReadI32LE(var self) -> I32 ! ReplayError {
 		let u = try self.ReadU32LE()
 		.Ok(u as I32)
 	}
 
+	@Inline
 	pub fun ReadI64LE(var self) -> I64 ! ReplayError {
 		let u = try self.ReadU64LE()
 		.Ok(u as I64)
 	}
 
+	@Inline
 	pub fun ReadF64LE(var self) -> F64 ! ReplayError {
 		let bits = try self.ReadU64LE()
 		BitsToF64(bits)
 	}
 
 	/// Decodes a single `input.InputEvent`, rejecting unknown tags, truncation, and non-finite floats.
+	@Inline
 	pub fun ReadEvent(var self) -> input.InputEvent ! ReplayError {
-		let tag = try self.ReadU8()
+		let p = self.pos
+		let rem = self.end - p
+		if rem < 1 {
+			return .Err(ReplayError.New(.Truncated, "unexpected EOF reading event tag"))
+		}
+		let d = self.data
+		let tag = d[p]
 		if tag == TAG_KEY_DOWN {
-			let key = try self.ReadI32LE()
-			return .Ok(.KeyDown(key))
+			if rem < 5 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading KeyDown"))
+			}
+			self.pos = p + 5
+			return .Ok(.KeyDown(ReadU32LEAt(d, p + 1) as I32))
 		}
 		if tag == TAG_KEY_UP {
-			let key = try self.ReadI32LE()
-			return .Ok(.KeyUp(key))
+			if rem < 5 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading KeyUp"))
+			}
+			self.pos = p + 5
+			return .Ok(.KeyUp(ReadU32LEAt(d, p + 1) as I32))
 		}
 		if tag == TAG_MOUSE_MOVE {
-			let x = try self.ReadF64LE()
-			let y = try self.ReadF64LE()
+			if rem < 17 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading MouseMove"))
+			}
+			let x = try BitsToF64(ReadU64LEAt(d, p + 1))
+			let y = try BitsToF64(ReadU64LEAt(d, p + 9))
+			self.pos = p + 17
 			return .Ok(.MouseMove(x, y))
 		}
 		if tag == TAG_MOUSE_DOWN {
-			let button = try self.ReadI32LE()
-			return .Ok(.MouseDown(button))
+			if rem < 5 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading MouseDown"))
+			}
+			self.pos = p + 5
+			return .Ok(.MouseDown(ReadU32LEAt(d, p + 1) as I32))
 		}
 		if tag == TAG_MOUSE_UP {
-			let button = try self.ReadI32LE()
-			return .Ok(.MouseUp(button))
+			if rem < 5 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading MouseUp"))
+			}
+			self.pos = p + 5
+			return .Ok(.MouseUp(ReadU32LEAt(d, p + 1) as I32))
 		}
 		if tag == TAG_MOUSE_WHEEL {
-			let dx = try self.ReadF64LE()
-			let dy = try self.ReadF64LE()
+			if rem < 17 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading MouseWheel"))
+			}
+			let dx = try BitsToF64(ReadU64LEAt(d, p + 1))
+			let dy = try BitsToF64(ReadU64LEAt(d, p + 9))
+			self.pos = p + 17
 			return .Ok(.MouseWheel(dx, dy))
 		}
 		if tag == TAG_TOUCH_START {
-			let id = try self.ReadI64LE()
-			let x = try self.ReadF64LE()
-			let y = try self.ReadF64LE()
+			if rem < 25 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading TouchStart"))
+			}
+			let id = ReadU64LEAt(d, p + 1) as I64
+			let x = try BitsToF64(ReadU64LEAt(d, p + 9))
+			let y = try BitsToF64(ReadU64LEAt(d, p + 17))
+			self.pos = p + 25
 			return .Ok(.TouchStart(id, x, y))
 		}
 		if tag == TAG_TOUCH_MOVE {
-			let id = try self.ReadI64LE()
-			let x = try self.ReadF64LE()
-			let y = try self.ReadF64LE()
+			if rem < 25 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading TouchMove"))
+			}
+			let id = ReadU64LEAt(d, p + 1) as I64
+			let x = try BitsToF64(ReadU64LEAt(d, p + 9))
+			let y = try BitsToF64(ReadU64LEAt(d, p + 17))
+			self.pos = p + 25
 			return .Ok(.TouchMove(id, x, y))
 		}
 		if tag == TAG_TOUCH_END {
-			let id = try self.ReadI64LE()
-			return .Ok(.TouchEnd(id))
+			if rem < 9 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading TouchEnd"))
+			}
+			self.pos = p + 9
+			return .Ok(.TouchEnd(ReadU64LEAt(d, p + 1) as I64))
 		}
 		if tag == TAG_PAD_BUTTON_DOWN {
-			let pad = try self.ReadI32LE()
-			let button = try self.ReadI32LE()
-			return .Ok(.PadButtonDown(pad, button))
+			if rem < 9 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading PadButtonDown"))
+			}
+			self.pos = p + 9
+			return .Ok(.PadButtonDown(ReadU32LEAt(d, p + 1) as I32, ReadU32LEAt(d, p + 5) as I32))
 		}
 		if tag == TAG_PAD_BUTTON_UP {
-			let pad = try self.ReadI32LE()
-			let button = try self.ReadI32LE()
-			return .Ok(.PadButtonUp(pad, button))
+			if rem < 9 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading PadButtonUp"))
+			}
+			self.pos = p + 9
+			return .Ok(.PadButtonUp(ReadU32LEAt(d, p + 1) as I32, ReadU32LEAt(d, p + 5) as I32))
 		}
 		if tag == TAG_PAD_AXIS {
-			let pad = try self.ReadI32LE()
-			let axis = try self.ReadI32LE()
-			let value = try self.ReadF64LE()
+			if rem < 17 {
+				return .Err(ReplayError.New(.Truncated, "unexpected EOF reading PadAxis"))
+			}
+			let pad = ReadU32LEAt(d, p + 1) as I32
+			let axis = ReadU32LEAt(d, p + 5) as I32
+			let value = try BitsToF64(ReadU64LEAt(d, p + 9))
+			self.pos = p + 17
 			return .Ok(.PadAxis(pad, axis, value))
 		}
 		.Err(ReplayError.New(.Corrupt, "unknown InputEvent tag: " + tag.ToString()))
@@ -294,6 +355,7 @@ def BufReader {
 }
 
 /// Validates an `input.InputEvent` and returns its encoded byte length.
+@Inline
 pub fun ValidateAndSizeEvent(ev: input.InputEvent) -> I64 ! ReplayError {
 	match ev {
 		.KeyDown(_) => .Ok(5)
@@ -337,33 +399,70 @@ pub fun ValidateAndSizeEvent(ev: input.InputEvent) -> I64 ! ReplayError {
 }
 
 /// Encodes a previously validated `input.InputEvent` into `dst`.
+@Inline
 pub fun WriteEvent(dst: List[U8], ev: input.InputEvent) {
 	match ev {
 		.KeyDown(key) => {
-			dst.Push(TAG_KEY_DOWN)
-			PutI32LE(dst, key)
+			let k = key as I64 as U32
+			let buf: Array[U8, 5] = [
+				TAG_KEY_DOWN, (k & 0xFFu32) as U8, ((k >> 8u32) & 0xFFu32) as U8,
+				((k >> 16u32) & 0xFFu32) as U8, ((k >> 24u32) & 0xFFu32) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 		.KeyUp(key) => {
-			dst.Push(TAG_KEY_UP)
-			PutI32LE(dst, key)
+			let k = key as I64 as U32
+			let buf: Array[U8, 5] = [
+				TAG_KEY_UP, (k & 0xFFu32) as U8, ((k >> 8u32) & 0xFFu32) as U8,
+				((k >> 16u32) & 0xFFu32) as U8, ((k >> 24u32) & 0xFFu32) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 		.MouseMove(x, y) => {
-			dst.Push(TAG_MOUSE_MOVE)
-			PutF64LE(dst, x)
-			PutF64LE(dst, y)
+			let xb = x.ToBits()
+			let yb = y.ToBits()
+			let buf: Array[U8, 17] = [
+				TAG_MOUSE_MOVE, (xb & 0xFFu64) as U8, ((xb >> 8u64) & 0xFFu64) as U8,
+				((xb >> 16u64) & 0xFFu64) as U8, ((xb >> 24u64) & 0xFFu64) as U8,
+				((xb >> 32u64) & 0xFFu64) as U8, ((xb >> 40u64) & 0xFFu64) as U8,
+				((xb >> 48u64) & 0xFFu64) as U8, ((xb >> 56u64) & 0xFFu64) as U8,
+				(yb & 0xFFu64) as U8, ((yb >> 8u64) & 0xFFu64) as U8,
+				((yb >> 16u64) & 0xFFu64) as U8, ((yb >> 24u64) & 0xFFu64) as U8,
+				((yb >> 32u64) & 0xFFu64) as U8, ((yb >> 40u64) & 0xFFu64) as U8,
+				((yb >> 48u64) & 0xFFu64) as U8, ((yb >> 56u64) & 0xFFu64) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 		.MouseDown(button) => {
-			dst.Push(TAG_MOUSE_DOWN)
-			PutI32LE(dst, button)
+			let b = button as I64 as U32
+			let buf: Array[U8, 5] = [
+				TAG_MOUSE_DOWN, (b & 0xFFu32) as U8, ((b >> 8u32) & 0xFFu32) as U8,
+				((b >> 16u32) & 0xFFu32) as U8, ((b >> 24u32) & 0xFFu32) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 		.MouseUp(button) => {
-			dst.Push(TAG_MOUSE_UP)
-			PutI32LE(dst, button)
+			let b = button as I64 as U32
+			let buf: Array[U8, 5] = [
+				TAG_MOUSE_UP, (b & 0xFFu32) as U8, ((b >> 8u32) & 0xFFu32) as U8,
+				((b >> 16u32) & 0xFFu32) as U8, ((b >> 24u32) & 0xFFu32) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 		.MouseWheel(dx, dy) => {
-			dst.Push(TAG_MOUSE_WHEEL)
-			PutF64LE(dst, dx)
-			PutF64LE(dst, dy)
+			let xb = dx.ToBits()
+			let yb = dy.ToBits()
+			let buf: Array[U8, 17] = [
+				TAG_MOUSE_WHEEL, (xb & 0xFFu64) as U8, ((xb >> 8u64) & 0xFFu64) as U8,
+				((xb >> 16u64) & 0xFFu64) as U8, ((xb >> 24u64) & 0xFFu64) as U8,
+				((xb >> 32u64) & 0xFFu64) as U8, ((xb >> 40u64) & 0xFFu64) as U8,
+				((xb >> 48u64) & 0xFFu64) as U8, ((xb >> 56u64) & 0xFFu64) as U8,
+				(yb & 0xFFu64) as U8, ((yb >> 8u64) & 0xFFu64) as U8,
+				((yb >> 16u64) & 0xFFu64) as U8, ((yb >> 24u64) & 0xFFu64) as U8,
+				((yb >> 32u64) & 0xFFu64) as U8, ((yb >> 40u64) & 0xFFu64) as U8,
+				((yb >> 48u64) & 0xFFu64) as U8, ((yb >> 56u64) & 0xFFu64) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 		.TouchStart(id, x, y) => {
 			dst.Push(TAG_TOUCH_START)
@@ -392,10 +491,20 @@ pub fun WriteEvent(dst: List[U8], ev: input.InputEvent) {
 			PutI32LE(dst, button)
 		}
 		.PadAxis(pad, axis, value) => {
-			dst.Push(TAG_PAD_AXIS)
-			PutI32LE(dst, pad)
-			PutI32LE(dst, axis)
-			PutF64LE(dst, value)
+			let p = pad as I64 as U32
+			let a = axis as I64 as U32
+			let vb = value.ToBits()
+			let buf: Array[U8, 17] = [
+				TAG_PAD_AXIS, (p & 0xFFu32) as U8, ((p >> 8u32) & 0xFFu32) as U8,
+				((p >> 16u32) & 0xFFu32) as U8, ((p >> 24u32) & 0xFFu32) as U8, (a & 0xFFu32) as U8,
+				((a >> 8u32) & 0xFFu32) as U8, ((a >> 16u32) & 0xFFu32) as U8,
+				((a >> 24u32) & 0xFFu32) as U8, (vb & 0xFFu64) as U8,
+				((vb >> 8u64) & 0xFFu64) as U8, ((vb >> 16u64) & 0xFFu64) as U8,
+				((vb >> 24u64) & 0xFFu64) as U8, ((vb >> 32u64) & 0xFFu64) as U8,
+				((vb >> 40u64) & 0xFFu64) as U8, ((vb >> 48u64) & 0xFFu64) as U8,
+				((vb >> 56u64) & 0xFFu64) as U8,
+			]
+			dst.AppendSlice(buf.AsSlice())
 		}
 	}
 }
