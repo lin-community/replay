@@ -34,10 +34,10 @@
 
 ```toml
 [dependencies]
-"lin-community/replay" = "^0.1.4"
+"lin-community/replay" = "^0.1.6"
 ```
 
-依赖 `"lin-community/input" = ">=0.1.0"`，要求 Lin `>=0.22.0-rc.1`。
+依赖 `"lin-community/input" = ">=0.1.0"`，要求 Lin `>=0.22.0`。
 
 ## 快速上手
 

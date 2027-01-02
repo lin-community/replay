@@ -34,10 +34,10 @@ No `std.net`, `std.fs`, `std.time`, FFI, or `unsafe` — compiles cleanly for Na
 
 ```toml
 [dependencies]
-"lin-community/replay" = "^0.1.4"
+"lin-community/replay" = "^0.1.6"
 ```
 
-Depends on `"lin-community/input" = ">=0.1.0"`. Requires Lin `>=0.22.0-rc.1`.
+Depends on `"lin-community/input" = ">=0.1.0"`. Requires Lin `>=0.22.0`.
 
 ## Quick Start
 
